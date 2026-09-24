@@ -1,0 +1,131 @@
+# git-remote-bundlestore
+
+> **LSM-tree / SSTable storage architecture for Git repositories over dumb cloud storage.**
+
+`git-remote-bundlestore` is a Git remote helper (`bundlestore::...`) that eliminates the corruption, race conditions, and inode explosion of hosting Git bare repositories on cloud-synced folders (Dropbox, iCloud Drive, Google Drive, OneDrive, Syncthing, Nextcloud, or NAS shares).
+
+---
+
+## 1. Why Bare Repositories Fail on Cloud Drives
+
+Sync engines are designed for document sync, not POSIX filesystem semantics. Placing standard Git bare repositories inside cloud folders causes catastrophic failure modes:
+
+1. **In-Place Ref Mutation**: When multiple machines push, Git overwrites ref files (or `packed-refs`). Cloud sync engines detect concurrent edits and generate conflict copies (e.g. `main (MacBook Pro's conflicted copy 2026-09-23).txt`), destroying ref continuity.
+2. **Missing Distributed Locking**: Git relies on local advisory or hard-link locks (`HEAD.lock`, `refs/heads/main.lock`). Cloud sync does not propagate filesystem locks in real time, leading to silent overwrites and corrupted tip pointers.
+3. **Inode Explosion**: A standard Git repository generates thousands of loose object files (`objects/xx/yyyy...`). Cloud sync engines choke, queue indefinitely, or throttle sync operations when handling tens of thousands of tiny files.
+
+---
+
+## 2. The Solution: LSM-Tree / SSTable Architecture
+
+Instead of mutating refs and writing loose objects in place, `git-remote-bundlestore` treats the cloud store as an **immutable, append-only Log-Structured Merge-tree (LSM-tree)**:
+
+```text
+<project>.bundlestore/
+├── manifest.json              <- Latest snapshot state and known generation tips
+├── journal/                   <- Append-only log of applied bundle generations
+│   ├── 000001-macbook.json
+│   └── 000002-workstation.json
+├── snapshots/                 <- Major compaction: consolidated base bundles (SSTables)
+│   └── base-20260923-a1b2c3.bundle
+├── deltas/                    <- Minor compaction: validated linear increments
+│   ├── delta-0001-c3d4e5.bundle
+│   └── delta-0002-e5f6a7.bundle
+└── incoming/                  <- Lock-free inbox for client pushes
+    ├── macbook-1727045000-d8329f.bundle
+    └── workstation-1727045120-f47a1b.bundle
+```
+
+### Storage Invariants
+
+1. **Write Once, Read Many (WORM)**: Files in `incoming/`, `deltas/`, `snapshots/`, and `journal/` are strictly immutable. Once written, they are never edited in place.
+2. **Lock-Free Pushes**: Clients push by writing a unique bundle into `incoming/` along with an atomic generation claim. No client ever takes a global repository lock.
+3. **Deterministic Divergence Handling**: If two machines push concurrently without having fetched, both bundles safely land in `incoming/`. On reconcile, the earliest timestamped bundle updates the main branch tip; the second branch head appears as `refs/remotes/<remote>/<branch>-diverged-<client>`, allowing clean Git-native merges with zero data loss.
+4. **Two-Tier Compaction**:
+   - **Minor Compaction**: Consolidates raw `incoming/` pushes into linear `deltas/` bundles and appends to the `journal/`.
+   - **Major Compaction**: Unpacks deltas and snapshots into a consolidated `base-<date>-<hash>.bundle` and updates `manifest.json`.
+
+---
+
+## 3. Git-Native Ergonomics
+
+`git-remote-bundlestore` requires no server daemons, no background background workers, and no SSH setup. It is a standard Git remote helper invoked automatically by Git when using the `bundlestore::` protocol prefix.
+
+### Adding a Remote
+```bash
+# Add a cloud-synced folder as a remote
+git remote add cloud bundlestore:///Users/tim/Dropbox/GitStores/myproject.bundlestore
+
+# Push branches
+git push cloud main
+
+# Fetch and pull
+git fetch cloud
+git pull cloud main
+
+# Clone directly from a store
+git clone bundlestore:///Users/tim/Dropbox/GitStores/myproject.bundlestore myproject
+```
+
+---
+
+## 4. Architecture & Wire Protocol
+
+When Git executes any network command against a `bundlestore::` remote, it executes `git-remote-bundlestore <remote> <url>` and communicates over stdin/stdout using Git's remote helper wire protocol:
+
+```text
+Git                              git-remote-bundlestore
+ │                                       │
+ │  capabilities                         │
+ ├──────────────────────────────────────>│
+ │  *push                                │
+ │  *fetch                               │
+ │  \n                                   │
+ │<──────────────────────────────────────┤
+ │                                       │
+ │  list                                 │
+ ├──────────────────────────────────────>│
+ │  [Reconcile journal & deltas]         │
+ │  4f8a1b2c3d4e5f... refs/heads/main    │
+ │  @refs/heads/main HEAD                │
+ │  \n                                   │
+ │<──────────────────────────────────────┤
+ │                                       │
+ │  push refs/heads/main:refs/heads/main │
+ ├──────────────────────────────────────>│
+ │  [Generate bundle remote_tip..HEAD]   │
+ │  [Write incoming/<id>.bundle]         │
+ │  ok refs/heads/main                   │
+ │  \n                                   │
+ │<──────────────────────────────────────┤
+```
+
+---
+
+## 5. Development Disciplines
+
+- **Zero External Runtime Dependencies**: Built strictly using the Python 3.10+ standard library (`pathlib`, `subprocess`, `json`, `hashlib`, `uuid`, `shutil`, `sys`, `argparse`).
+- **100% Statement and Branch Test Coverage**: Enforced on every build via `pytest --cov=bundlestore --cov-fail-under=100`.
+- **Concentric Rhythm**: Readme-Driven Development (RDD) $\rightarrow$ Behavior-Driven Acceptance Scenarios (BDD) $\rightarrow$ Test-Driven Unit Red/Green Cycles (TDD).
+- **Colocated Jujutsu (`jj`) & Conventional Commits**: Colocated `.jj` repository with strict task-tracking workboards (`tasks/`).
+
+---
+
+## 6. Verification Commands
+
+```bash
+# Run test suite with 100% test and branch coverage enforcement
+uv run pytest
+
+# Linting
+uv run ruff check .
+
+# Formatting
+uv run ruff format --check .
+
+# Type checking
+uv run mypy src tests
+
+# Update task workboard
+python3 tasks/scripts/sync_workboard.py
+```
