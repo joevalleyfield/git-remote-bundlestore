@@ -143,6 +143,12 @@ class RemoteHelper:
         self.out_stream.write("\n")
         self.out_stream.flush()
 
+    def _clean_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        env.pop("GIT_DIR", None)
+        env.pop("GIT_WORK_TREE", None)
+        return env
+
     def handle_push(self, initial_line: str) -> None:
         """
         Processes a batch of 'push <src>:<dst>' commands until a blank line.
@@ -188,6 +194,7 @@ class RemoteHelper:
             # Determine local commit SHA
             rev_res = subprocess.run(
                 ["git", "-C", str(self.repo_path), "rev-parse", src],
+                env=self._clean_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -205,6 +212,32 @@ class RemoteHelper:
                 self.out_stream.write(f"ok {dst}\n")
                 continue
 
+            # Check if local repo has remote_tip
+            has_remote_tip = False
+            if remote_tip:
+                check_tip = subprocess.run(
+                    ["git", "-C", str(self.repo_path), "cat-file", "-e", remote_tip],
+                    env=self._clean_env(),
+                    capture_output=True,
+                )
+                has_remote_tip = check_tip.returncode == 0
+
+            # Determine base OID from local tracking ref if local lacks remote_tip
+            base_oid = remote_tip
+            if not has_remote_tip:
+                short_dst = dst.replace("refs/heads/", "")
+                tracking_ref = f"refs/remotes/{self.remote_name}/{short_dst}"
+                track_res = subprocess.run(
+                    ["git", "-C", str(self.repo_path), "rev-parse", tracking_ref],
+                    env=self._clean_env(),
+                    capture_output=True,
+                    text=True,
+                )
+                if track_res.returncode == 0:
+                    base_oid = track_res.stdout.strip()
+                else:
+                    base_oid = None
+
             # Create bundle
             bundle_filename = (
                 f"{self.client_id}-{int(datetime.now().timestamp())}-{uuid4().hex[:8]}.bundle"
@@ -212,14 +245,22 @@ class RemoteHelper:
             bundle_target = store.incoming_dir / bundle_filename
 
             try:
-                if remote_tip:
-                    # Thin incremental bundle
+                if has_remote_tip and remote_tip:
+                    # Thin incremental bundle against known remote tip
                     create_bundle(
                         self.repo_path,
                         bundle_target,
                         [f"^{remote_tip}", src],
                     )
                     prereqs = [remote_tip]
+                elif base_oid:
+                    # Thin incremental bundle against local tracking base
+                    create_bundle(
+                        self.repo_path,
+                        bundle_target,
+                        [f"^{base_oid}", src],
+                    )
+                    prereqs = [base_oid]
                 else:
                     # Root bundle
                     create_bundle(
@@ -237,7 +278,7 @@ class RemoteHelper:
                     timestamp=datetime.now(timezone.utc).isoformat(),
                     bundle_file=f"incoming/{bundle_filename}",
                     ref_name=dst,
-                    old_oid=remote_tip,
+                    old_oid=base_oid,
                     new_oid=local_tip,
                     prerequisites=prereqs,
                 )

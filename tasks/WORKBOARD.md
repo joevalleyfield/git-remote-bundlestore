@@ -7,7 +7,6 @@
 
 <!-- WORKBOARD:NOW:START -->
 - **[`260923-compaction-consolidation-engine`]** `src/bundlestore/compaction.py`: `minor_compaction(store)`: consolidates pending items in `incoming/` into validated `deltas/` bundles, appends new jo...
-- **[`260923-multi-client-bdd-scenarios`]** `tests/features/multi_client_sync.feature`: Two clients pushing to the same remote folder. Pushes from distinct branches syncing cleanly. Concurrent p...
 <!-- WORKBOARD:NOW:END -->
 
 ## 1. Relationship Tree
@@ -34,5 +33,6 @@
 - **[`260923-storage-schema-journal`]** - `uv run pytest`: 17 passed in 0.38s with 100.00% statement and branch coverage (205 statements, 42 branches, 0 missing
 - **[`260923-scaffold-project-disciplines`]** - `uvt run pytest`: 1 passed in 0.02s with 100.00% statement and branch coverage (`--cov-fail-under=100`).
 - **[`260923-remote-helper-wire-protocol`]** - `uv run pytest`: 40 passed in 0.84s with 100.00% statement and branch coverage (534 statements, 140 branches, 0 missin
+- **[`260923-multi-client-bdd-scenarios`]** - `uv run pytest tests/test_bdd_sync.py -v`: 4/4 scenarios passed.
 - **[`260923-bundle-emission-ingress`]** - `uv run pytest`: 26 passed in 0.53s with 100.00% statement and branch coverage (302 statements, 76 branches, 0 missing
 <!-- WORKBOARD:CLOSED:END -->

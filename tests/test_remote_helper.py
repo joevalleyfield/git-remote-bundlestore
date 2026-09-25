@@ -276,3 +276,52 @@ def test_push_and_fetch_batch_multiple_lines_and_eof(tmp_path: Path) -> None:
     )
     helper_fetch.run()
     assert out_fetch.getvalue() == "\n"
+
+
+def test_push_when_local_lacks_remote_tip_with_and_without_tracking_ref(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    commit_oid = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    # Add second commit on main
+    (repo / "file2.txt").write_text("hello 2")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "Commit 2"], check=True)
+
+    store_dir = tmp_path / "store"
+    store = BundleStore.init_store(store_dir)
+    manifest = store.read_manifest()
+    # Remote tip is a commit that local repo does NOT have
+    manifest.refs = {"refs/heads/main": "9999" * 10}
+    store.write_manifest(manifest)
+
+    # 1. With local tracking branch pointing to commit_oid
+    subprocess.run(
+        ["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", commit_oid],
+        check=True,
+    )
+
+    in_s = io.StringIO("push refs/heads/main:refs/heads/main\n\n")
+    out_s = io.StringIO()
+    helper = RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s, out_stream=out_s
+    )
+    helper.run()
+    assert "ok refs/heads/main\n" in out_s.getvalue()
+
+    # 2. Without local tracking branch
+    subprocess.run(
+        ["git", "-C", str(repo), "update-ref", "-d", "refs/remotes/origin/main"],
+        check=True,
+    )
+    in_s2 = io.StringIO("push refs/heads/main:refs/heads/main\n\n")
+    out_s2 = io.StringIO()
+    helper2 = RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s2, out_stream=out_s2
+    )
+    helper2.run()
+    assert "ok refs/heads/main\n" in out_s2.getvalue()

@@ -4,6 +4,7 @@ Git bundle generation, header parsing, verification, and ingress unbundling for 
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -109,6 +110,13 @@ def read_bundle_header(bundle_path: Path | str) -> BundleHeader:
         raise BundleVerificationError(f"Failed to read bundle at {path}: {exc}") from exc
 
 
+def _clean_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
+    return env
+
+
 def create_bundle(
     repo_path: Path | str,
     bundle_path: Path | str,
@@ -125,7 +133,7 @@ def create_bundle(
     ranges = [rev_range] if isinstance(rev_range, str) else list(rev_range)
     cmd = [git_bin, "-C", str(repo), "bundle", "create", str(bundle), *ranges]
 
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = subprocess.run(cmd, env=_clean_env(), capture_output=True, text=True, check=False)
     if res.returncode != 0:
         err = res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}"
         raise BundleCreationError(f"Failed to create bundle at {bundle}: {err}")
@@ -145,7 +153,7 @@ def verify_bundle(
     bundle = Path(bundle_path)
 
     cmd = [git_bin, "-C", str(repo), "bundle", "verify", str(bundle)]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = subprocess.run(cmd, env=_clean_env(), capture_output=True, text=True, check=False)
     if res.returncode != 0:
         err = res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}"
         raise BundleVerificationError(f"Bundle verification failed for {bundle}: {err}")
@@ -165,7 +173,7 @@ def unbundle(
     bundle = Path(bundle_path)
 
     cmd = [git_bin, "-C", str(repo), "bundle", "unbundle", str(bundle)]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = subprocess.run(cmd, env=_clean_env(), capture_output=True, text=True, check=False)
     if res.returncode != 0:
         err = res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}"
         raise BundleIngressError(f"Failed to unbundle {bundle} into {repo}: {err}")
