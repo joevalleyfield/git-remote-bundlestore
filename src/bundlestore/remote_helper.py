@@ -1,0 +1,278 @@
+"""
+Git remote helper line-delimited stdio wire protocol for bundlestore.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TextIO
+from uuid import uuid4
+
+from bundlestore.bundle import create_bundle, unbundle
+from bundlestore.store import BundleStore, InvalidStoreError, JournalEntry, StoreNotFoundError
+
+
+def parse_remote_url(url: str) -> Path:
+    """
+    Parses a bundlestore URL or path into a resolved local filesystem Path.
+    Supported formats:
+      bundlestore::/path/to/store
+      bundlestore:///path/to/store
+      file:///path/to/store
+      /path/to/store
+    """
+    cleaned = url.strip()
+    if cleaned.startswith("bundlestore::"):
+        cleaned = cleaned[len("bundlestore::") :]
+    elif cleaned.startswith("bundlestore://"):
+        cleaned = cleaned[len("bundlestore://") :]
+    elif cleaned.startswith("file://"):
+        cleaned = cleaned[len("file://") :]
+
+    return Path(cleaned).resolve()
+
+
+class RemoteHelper:
+    """
+    Implements the Git remote helper wire protocol over line-based stdio streams.
+    """
+
+    def __init__(
+        self,
+        remote_name: str,
+        url: str,
+        repo_path: Path | str | None = None,
+        in_stream: TextIO | None = None,
+        out_stream: TextIO | None = None,
+        client_id: str | None = None,
+    ) -> None:
+        self.remote_name = remote_name
+        self.url = url
+        self.store_path = parse_remote_url(url)
+        git_dir = repo_path or os.environ.get("GIT_DIR") or ".git"
+        self.repo_path = Path(git_dir).resolve()
+        self.in_stream = in_stream or sys.stdin
+        self.out_stream = out_stream or sys.stdout
+
+        if client_id:
+            self.client_id = client_id
+        else:
+            env_id = os.environ.get("BUNDLESTORE_CLIENT_ID")
+            if env_id:
+                self.client_id = env_id
+            else:
+                try:
+                    self.client_id = socket.gethostname() or "client"
+                except Exception:
+                    self.client_id = "client"
+
+    def _get_store(self, create_if_missing: bool = False) -> BundleStore | None:
+        try:
+            return BundleStore.load_store(self.store_path)
+        except (StoreNotFoundError, InvalidStoreError):
+            if create_if_missing:
+                return BundleStore.init_store(self.store_path)
+            return None
+
+    def run(self) -> int:
+        """
+        Main remote helper loop processing commands from Git until EOF.
+        """
+        while True:
+            line = self.in_stream.readline()
+            if not line:
+                break
+            command = line.strip()
+            if not command:
+                continue
+
+            if command == "capabilities":
+                self.handle_capabilities()
+            elif command.startswith("list"):
+                self.handle_list(command)
+            elif command.startswith("push"):
+                self.handle_push(command)
+            elif command.startswith("fetch"):
+                self.handle_fetch(command)
+            else:
+                # Unsupported command
+                self.out_stream.write("\n")
+                self.out_stream.flush()
+
+        return 0
+
+    def handle_capabilities(self) -> None:
+        """
+        Responds to Git's 'capabilities' query.
+        """
+        self.out_stream.write("*push\n")
+        self.out_stream.write("*fetch\n")
+        self.out_stream.write("\n")
+        self.out_stream.flush()
+
+    def handle_list(self, command: str) -> None:
+        """
+        Lists available remote references.
+        """
+        store = self._get_store(create_if_missing=False)
+        if store is None:
+            # Uninitialized remote repository
+            self.out_stream.write("@refs/heads/main HEAD\n\n")
+            self.out_stream.flush()
+            return
+
+        refs = store.reconcile_refs()
+        manifest = store.read_manifest()
+        default_branch = manifest.default_branch
+
+        for ref_name, oid in sorted(refs.items()):
+            self.out_stream.write(f"{oid} {ref_name}\n")
+
+        # Emit symbolic ref for HEAD if default branch is present or set
+        if default_branch in refs:
+            self.out_stream.write(f"@{default_branch} HEAD\n")
+        elif not refs:
+            self.out_stream.write(f"@{default_branch} HEAD\n")
+
+        self.out_stream.write("\n")
+        self.out_stream.flush()
+
+    def handle_push(self, initial_line: str) -> None:
+        """
+        Processes a batch of 'push <src>:<dst>' commands until a blank line.
+        """
+        push_lines = [initial_line]
+        while True:
+            line = self.in_stream.readline()
+            if not line:
+                break
+            stripped = line.strip()
+            if not stripped:
+                break
+            push_lines.append(stripped)
+
+        store = self._get_store(create_if_missing=True)
+        assert store is not None
+
+        for push_cmd in push_lines:
+            match = re.match(r"^push\s+(\+)?([^:]*):(.*)$", push_cmd)
+            if not match:
+                self.out_stream.write(f"error unknown push command: {push_cmd}\n")
+                continue
+
+            _, src, dst = match.groups()
+
+            # Handle deletion: push :refs/heads/branch
+            if not src:
+                entry = JournalEntry(
+                    seq=store.next_journal_seq(),
+                    entry_id=uuid4().hex,
+                    client_id=self.client_id,
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    bundle_file="",
+                    ref_name=dst,
+                    old_oid=store.reconcile_refs().get(dst),
+                    new_oid="",
+                    prerequisites=[],
+                )
+                store.record_journal_entry(entry)
+                self.out_stream.write(f"ok {dst}\n")
+                continue
+
+            # Determine local commit SHA
+            rev_res = subprocess.run(
+                ["git", "-C", str(self.repo_path), "rev-parse", src],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if rev_res.returncode != 0:
+                err_msg = rev_res.stderr.strip() or f"Cannot resolve {src}"
+                self.out_stream.write(f"error {dst} {err_msg}\n")
+                continue
+
+            local_tip = rev_res.stdout.strip()
+            remote_refs = store.reconcile_refs()
+            remote_tip = remote_refs.get(dst)
+
+            if local_tip == remote_tip:
+                self.out_stream.write(f"ok {dst}\n")
+                continue
+
+            # Create bundle
+            bundle_filename = (
+                f"{self.client_id}-{int(datetime.now().timestamp())}-{uuid4().hex[:8]}.bundle"
+            )
+            bundle_target = store.incoming_dir / bundle_filename
+
+            try:
+                if remote_tip:
+                    # Thin incremental bundle
+                    create_bundle(
+                        self.repo_path,
+                        bundle_target,
+                        [f"^{remote_tip}", src],
+                    )
+                    prereqs = [remote_tip]
+                else:
+                    # Root bundle
+                    create_bundle(
+                        self.repo_path,
+                        bundle_target,
+                        [src],
+                    )
+                    prereqs = []
+
+                # Record journal entry
+                entry = JournalEntry(
+                    seq=store.next_journal_seq(),
+                    entry_id=uuid4().hex,
+                    client_id=self.client_id,
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    bundle_file=f"incoming/{bundle_filename}",
+                    ref_name=dst,
+                    old_oid=remote_tip,
+                    new_oid=local_tip,
+                    prerequisites=prereqs,
+                )
+                store.record_journal_entry(entry)
+                self.out_stream.write(f"ok {dst}\n")
+            except Exception as exc:
+                self.out_stream.write(f"error {dst} {exc}\n")
+
+        self.out_stream.write("\n")
+        self.out_stream.flush()
+
+    def handle_fetch(self, initial_line: str) -> None:
+        """
+        Processes a batch of 'fetch <sha> <ref>' commands until a blank line.
+        """
+        fetch_lines = [initial_line]
+        while True:
+            line = self.in_stream.readline()
+            if not line:
+                break
+            stripped = line.strip()
+            if not stripped:
+                break
+            fetch_lines.append(stripped)
+
+        store = self._get_store(create_if_missing=False)
+        if store is not None:
+            # Unbundle all bundles from snapshots, deltas, and incoming
+            for category in ("snapshots", "deltas", "incoming"):
+                bundles = store.list_bundles(category)
+                for bundle_path in bundles:
+                    try:
+                        unbundle(self.repo_path, bundle_path)
+                    except Exception:
+                        pass
+
+        self.out_stream.write("\n")
+        self.out_stream.flush()

@@ -1,0 +1,105 @@
+"""
+Command-line interfaces for git-remote-bundlestore helper and bundlestore utility.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from bundlestore.remote_helper import RemoteHelper
+from bundlestore.store import BundleStore, StoreError
+
+
+def main_remote_helper(argv: list[str] | None = None) -> int:
+    """
+    Entry point for Git remote helper: git-remote-bundlestore <remote> <url>
+    """
+    args = argv if argv is not None else sys.argv[1:]
+    if len(args) < 2:
+        sys.stderr.write("Usage: git-remote-bundlestore <remote-name> <url>\n")
+        return 1
+
+    remote_name = args[0]
+    url = args[1]
+    helper = RemoteHelper(remote_name=remote_name, url=url)
+    return helper.run()
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    target = Path(args.path)
+    try:
+        store = BundleStore.init_store(target, default_branch=args.default_branch)
+        print(f"Initialized empty bundlestore at {store.root} (branch: {args.default_branch})")
+        return 0
+    except StoreError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    target = Path(args.path)
+    try:
+        store = BundleStore.load_store(target)
+        manifest = store.read_manifest()
+        journal_entries = store.list_journal_entries()
+        incoming = store.list_bundles("incoming")
+        deltas = store.list_bundles("deltas")
+        snapshots = store.list_bundles("snapshots")
+
+        print(f"BundleStore: {store.root}")
+        print(f"Store ID:    {manifest.store_id}")
+        print(f"Created At:  {manifest.created_at}")
+        print(f"Branch:      {manifest.default_branch}")
+        print(f"Snapshot:    {manifest.base_snapshot or 'None'}")
+        print(
+            f"Journal:     {len(journal_entries)} entries (last seq: {manifest.last_journal_seq})"
+        )
+        print(f"Incoming:    {len(incoming)} bundles")
+        print(f"Deltas:      {len(deltas)} bundles")
+        print(f"Snapshots:   {len(snapshots)} bundles")
+        return 0
+    except StoreError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+
+def cmd_refs(args: argparse.Namespace) -> int:
+    target = Path(args.path)
+    try:
+        store = BundleStore.load_store(target)
+        refs = store.reconcile_refs()
+        if not refs:
+            print("No references in store.")
+            return 0
+        for ref_name, oid in sorted(refs.items()):
+            print(f"{oid} {ref_name}")
+        return 0
+    except StoreError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """
+    Entry point for general bundlestore CLI.
+    """
+    parser = argparse.ArgumentParser(prog="bundlestore", description="Git BundleStore CLI utility")
+    subparsers = parser.add_subparsers(dest="subcommand", required=True)
+
+    init_p = subparsers.add_parser("init", help="Initialize a new bundlestore directory")
+    init_p.add_argument("path", help="Path to store directory")
+    init_p.add_argument("--default-branch", default="refs/heads/main", help="Default branch name")
+    init_p.set_defaults(func=cmd_init)
+
+    status_p = subparsers.add_parser("status", help="Show summary status of a bundlestore")
+    status_p.add_argument("path", help="Path to store directory")
+    status_p.set_defaults(func=cmd_status)
+
+    refs_p = subparsers.add_parser("refs", help="List reconciled references in a bundlestore")
+    refs_p.add_argument("path", help="Path to store directory")
+    refs_p.set_defaults(func=cmd_refs)
+
+    args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+    return args.func(args)  # type: ignore[no-any-return]
