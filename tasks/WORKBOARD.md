@@ -6,7 +6,7 @@
 ## 0. Focus Queue
 
 <!-- WORKBOARD:NOW:START -->
-- **[`260923-compaction-consolidation-engine`]** `src/bundlestore/compaction.py`: `minor_compaction(store)`: consolidates pending items in `incoming/` into validated `deltas/` bundles, appends new jo...
+- _No open tasks._
 <!-- WORKBOARD:NOW:END -->
 
 ## 1. Relationship Tree
@@ -18,7 +18,7 @@
 
 <!-- WORKBOARD:RELATIONSHIP_TREE:START -->
 - Warning: root `260923-storage-schema-journal` not rendered (closed task).
-- `260923-compaction-consolidation-engine`: `src/bundlestore/compaction.py`: `minor_compaction(store)`: consolidates pending items in `incoming/` into validated `deltas/` bundles, appends new jo... (blocked by `260923-storage-schema-journal`, `260923-bundle-emission-ingress`)
+- Warning: root `260923-compaction-consolidation-engine` not rendered (closed task).
 <!-- WORKBOARD:RELATIONSHIP_TREE:END -->
 
 ## 2. Inbox
@@ -34,5 +34,6 @@
 - **[`260923-scaffold-project-disciplines`]** - `uvt run pytest`: 1 passed in 0.02s with 100.00% statement and branch coverage (`--cov-fail-under=100`).
 - **[`260923-remote-helper-wire-protocol`]** - `uv run pytest`: 40 passed in 0.84s with 100.00% statement and branch coverage (534 statements, 140 branches, 0 missin
 - **[`260923-multi-client-bdd-scenarios`]** - `uv run pytest tests/test_bdd_sync.py -v`: 4/4 scenarios passed.
+- **[`260923-compaction-consolidation-engine`]** - `uv run pytest`: 51 passed in 3.70s with 100.00% statement and branch coverage (682 statements, 188 branches, 0 missin
 - **[`260923-bundle-emission-ingress`]** - `uv run pytest`: 26 passed in 0.53s with 100.00% statement and branch coverage (302 statements, 76 branches, 0 missing
 <!-- WORKBOARD:CLOSED:END -->

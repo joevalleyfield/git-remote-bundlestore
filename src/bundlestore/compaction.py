@@ -1,0 +1,181 @@
+"""
+Minor and major compaction consolidation engine for bundlestore.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+from bundlestore.bundle import create_bundle, read_bundle_header, unbundle
+from bundlestore.store import BundleStore, StoreError
+
+
+class CompactionError(StoreError):
+    """Raised when compaction fails."""
+
+
+def _clean_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
+    return env
+
+
+def minor_compaction(store: BundleStore) -> Path | None:
+    """
+    Consolidates pending incoming bundles into a single delta bundle in 'deltas/'.
+    Safely removes processed incoming files upon success.
+    Returns the path to the newly created delta bundle, or None if incoming is empty.
+    """
+    incoming = store.list_bundles("incoming")
+    if not incoming:
+        return None
+
+    reconciled_refs = store.reconcile_refs()
+    if not reconciled_refs:
+        raise CompactionError("Cannot compact store with no active references")
+
+    manifest = store.read_manifest()
+    store.deltas_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_repo = Path(tmp_dir)
+        subprocess.run(
+            ["git", "init", "--bare", str(tmp_repo)],
+            check=True,
+            capture_output=True,
+            env=_clean_env(),
+        )
+
+        base_oids: list[str] = []
+        if manifest.base_snapshot:
+            base_file = store.snapshots_dir / manifest.base_snapshot
+            if not base_file.exists():
+                raise CompactionError(f"Base snapshot bundle missing: {base_file}")
+            unbundle(tmp_repo, base_file)
+            base_header = read_bundle_header(base_file)
+            base_oids = list(base_header.references.values())
+
+        # Unbundle existing deltas
+        for delta_path in store.list_bundles("deltas"):
+            unbundle(tmp_repo, delta_path)
+
+        # Unbundle incoming
+        for inc_path in incoming:
+            unbundle(tmp_repo, inc_path)
+
+        # Update refs in temporary bare repo
+        for ref_name, oid in reconciled_refs.items():
+            subprocess.run(
+                ["git", "-C", str(tmp_repo), "update-ref", ref_name, oid],
+                check=True,
+                capture_output=True,
+                env=_clean_env(),
+            )
+
+        existing_deltas = store.list_bundles("deltas")
+        seq_num = len(existing_deltas) + 1
+        first_ref_oid = next(iter(reconciled_refs.values()))
+        delta_name = f"delta-{seq_num:04d}-{first_ref_oid[:8]}.bundle"
+        target_path = store.deltas_dir / delta_name
+        tmp_target = target_path.with_suffix(".tmp")
+
+        prereq_args = [f"^{oid}" for oid in set(base_oids) if oid]
+        ranges = [*prereq_args, *reconciled_refs.keys()]
+
+        try:
+            create_bundle(tmp_repo, tmp_target, ranges)
+            os.replace(tmp_target, target_path)
+        except Exception as exc:
+            tmp_target.unlink(missing_ok=True)
+            raise CompactionError(f"Failed to create delta bundle: {exc}") from exc
+
+        # Remove squashed incoming files
+        for inc_path in incoming:
+            inc_path.unlink(missing_ok=True)
+
+    return target_path
+
+
+def major_compaction(store: BundleStore) -> Path:
+    """
+    Consolidates base snapshot, all deltas, and incoming bundles into a single
+    self-contained base bundle in 'snapshots/base-<timestamp>-<hash>.bundle'.
+    Updates manifest.json and cleans up retired bundles.
+    """
+    reconciled_refs = store.reconcile_refs()
+    if not reconciled_refs:
+        raise CompactionError("Cannot compact store with no active references")
+
+    manifest = store.read_manifest()
+    store.snapshots_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_repo = Path(tmp_dir)
+        subprocess.run(
+            ["git", "init", "--bare", str(tmp_repo)],
+            check=True,
+            capture_output=True,
+            env=_clean_env(),
+        )
+
+        # Unbundle base snapshot if present
+        if manifest.base_snapshot:
+            base_file = store.snapshots_dir / manifest.base_snapshot
+            if not base_file.exists():
+                raise CompactionError(f"Base snapshot bundle missing: {base_file}")
+            unbundle(tmp_repo, base_file)
+
+        # Unbundle deltas
+        for delta_path in store.list_bundles("deltas"):
+            unbundle(tmp_repo, delta_path)
+
+        # Unbundle incoming
+        for inc_path in store.list_bundles("incoming"):
+            unbundle(tmp_repo, inc_path)
+
+        # Update refs in temporary repo
+        for ref_name, oid in reconciled_refs.items():
+            subprocess.run(
+                ["git", "-C", str(tmp_repo), "update-ref", ref_name, oid],
+                check=True,
+                capture_output=True,
+                env=_clean_env(),
+            )
+
+        ts = int(datetime.now().timestamp())
+        first_ref_oid = next(iter(reconciled_refs.values()))
+        new_base_name = f"base-{ts}-{first_ref_oid[:8]}.bundle"
+        target_path = store.snapshots_dir / new_base_name
+        tmp_target = target_path.with_suffix(".tmp")
+
+        try:
+            create_bundle(tmp_repo, tmp_target, list(reconciled_refs.keys()))
+            os.replace(tmp_target, target_path)
+        except Exception as exc:
+            tmp_target.unlink(missing_ok=True)
+            raise CompactionError(f"Failed to create major snapshot bundle: {exc}") from exc
+
+        # Atomically update manifest
+        journal_entries = store.list_journal_entries()
+        latest_seq = max((e.seq for e in journal_entries), default=manifest.last_journal_seq)
+
+        manifest.base_snapshot = new_base_name
+        manifest.refs = dict(reconciled_refs)
+        manifest.last_journal_seq = latest_seq
+        store.write_manifest(manifest)
+
+        # Clean up retired deltas and incoming bundles
+        for delta_path in store.list_bundles("deltas"):
+            delta_path.unlink(missing_ok=True)
+        for inc_path in store.list_bundles("incoming"):
+            inc_path.unlink(missing_ok=True)
+        for old_base in store.list_bundles("snapshots"):
+            if old_base.name != new_base_name:
+                old_base.unlink(missing_ok=True)
+
+    return target_path

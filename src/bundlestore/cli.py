@@ -81,6 +81,27 @@ def cmd_refs(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_compact(args: argparse.Namespace) -> int:
+    from bundlestore.compaction import major_compaction, minor_compaction
+
+    target = Path(args.path)
+    try:
+        store = BundleStore.load_store(target)
+        if args.major:
+            base_bundle = major_compaction(store)
+            print(f"Major compaction completed: created snapshot {base_bundle.name}")
+        else:
+            delta_bundle = minor_compaction(store)
+            if delta_bundle:
+                print(f"Minor compaction completed: created delta {delta_bundle.name}")
+            else:
+                print("No incoming bundles to compact.")
+        return 0
+    except StoreError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """
     Entry point for general bundlestore CLI.
@@ -100,6 +121,15 @@ def main(argv: list[str] | None = None) -> int:
     refs_p = subparsers.add_parser("refs", help="List reconciled references in a bundlestore")
     refs_p.add_argument("path", help="Path to store directory")
     refs_p.set_defaults(func=cmd_refs)
+
+    compact_p = subparsers.add_parser(
+        "compact", help="Run minor or major compaction on a bundlestore"
+    )
+    compact_p.add_argument("path", help="Path to store directory")
+    compact_p.add_argument(
+        "--major", action="store_true", help="Perform major compaction into snapshot"
+    )
+    compact_p.set_defaults(func=cmd_compact)
 
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
     return args.func(args)  # type: ignore[no-any-return]

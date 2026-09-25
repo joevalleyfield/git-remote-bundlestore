@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+import io
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from bundlestore.cli import main
+from bundlestore.compaction import CompactionError, major_compaction, minor_compaction
+from bundlestore.remote_helper import RemoteHelper
+from bundlestore.store import BundleStore
+
+
+def _init_repo_with_commits(path: Path) -> Path:
+    subprocess.run(["git", "init", "-b", "main", str(path)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(path), "config", "user.name", "Tester"], check=True)
+    subprocess.run(["git", "-C", str(path), "config", "user.email", "test@example.com"], check=True)
+    (path / "file1.txt").write_text("v1\n")
+    subprocess.run(["git", "-C", str(path), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(path), "commit", "-m", "Commit 1"], check=True)
+    return path
+
+
+def test_minor_compaction_empty_incoming(tmp_path: Path) -> None:
+    store = BundleStore.init_store(tmp_path / "store")
+    res = minor_compaction(store)
+    assert res is None
+
+
+def test_compaction_no_active_references(tmp_path: Path) -> None:
+    store = BundleStore.init_store(tmp_path / "store")
+    # Fake an incoming bundle but with no references
+    store.write_incoming_bundle("dummy.bundle", b"# v2 git bundle\n\nPACK")
+
+    with pytest.raises(CompactionError, match="Cannot compact store with no active references"):
+        minor_compaction(store)
+
+    with pytest.raises(CompactionError, match="Cannot compact store with no active references"):
+        major_compaction(store)
+
+
+def test_minor_and_major_compaction_workflow(tmp_path: Path) -> None:
+    repo = _init_repo_with_commits(tmp_path / "repo")
+    store_dir = tmp_path / "store"
+
+    # Push commit 1 to store (creates incoming bundle 1)
+    in_s = io.StringIO("push refs/heads/main:refs/heads/main\n\n")
+    out_s = io.StringIO()
+    helper = RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s, out_stream=out_s
+    )
+    helper.run()
+
+    store = BundleStore.load_store(store_dir)
+    assert len(store.list_bundles("incoming")) == 1
+
+    # 1. Run minor compaction (incoming -> delta)
+    delta1 = minor_compaction(store)
+    assert delta1 is not None
+    assert delta1.exists()
+    assert len(store.list_bundles("deltas")) == 1
+    assert len(store.list_bundles("incoming")) == 0
+
+    # Push commit 2 (creates incoming bundle 2)
+    (repo / "file2.txt").write_text("v2\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "Commit 2"], check=True)
+
+    in_s2 = io.StringIO("push refs/heads/main:refs/heads/main\n\n")
+    out_s2 = io.StringIO()
+    helper2 = RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s2, out_stream=out_s2
+    )
+    helper2.run()
+
+    assert len(store.list_bundles("incoming")) == 1
+
+    # Second minor compaction (unbundles delta1 and incoming2)
+    delta2 = minor_compaction(store)
+    assert delta2 is not None
+    assert delta2.exists()
+    assert len(store.list_bundles("deltas")) == 2
+    assert len(store.list_bundles("incoming")) == 0
+
+    # 2. Run major compaction (deltas -> base snapshot)
+    base_snapshot = major_compaction(store)
+    assert base_snapshot.exists()
+    assert len(store.list_bundles("snapshots")) == 1
+    assert len(store.list_bundles("deltas")) == 0
+    assert len(store.list_bundles("incoming")) == 0
+
+    # Verify manifest updated
+    manifest = store.read_manifest()
+    assert manifest.base_snapshot == base_snapshot.name
+    assert "refs/heads/main" in manifest.refs
+    assert manifest.last_journal_seq > 0
+
+    # Push commit 3 to test minor compaction with existing base snapshot
+    (repo / "file3.txt").write_text("v3\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "Commit 3"], check=True)
+
+    in_s3 = io.StringIO("push refs/heads/main:refs/heads/main\n\n")
+    out_s3 = io.StringIO()
+    helper3 = RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s3, out_stream=out_s3
+    )
+    helper3.run()
+
+    # Minor compaction on top of base snapshot
+    delta3 = minor_compaction(store)
+    assert delta3 is not None
+    assert delta3.exists()
+    assert len(store.list_bundles("deltas")) == 1
+
+    # Push commit 4 directly into incoming without minor compaction first
+    (repo / "file4.txt").write_text("v4\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "Commit 4"], check=True)
+
+    in_s4 = io.StringIO("push refs/heads/main:refs/heads/main\n\n")
+    out_s4 = io.StringIO()
+    helper4 = RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s4, out_stream=out_s4
+    )
+    helper4.run()
+
+    assert len(store.list_bundles("incoming")) == 1
+
+    # Run second major compaction to verify old base snapshot cleanup and incoming cleanup
+    base2 = major_compaction(store)
+    assert base2.exists()
+    assert base2 != base_snapshot
+    assert not base_snapshot.exists()
+    assert len(store.list_bundles("snapshots")) == 1
+    assert len(store.list_bundles("incoming")) == 0
+    assert len(store.list_bundles("deltas")) == 0
+
+
+def test_compaction_failure_cleanup(tmp_path: Path) -> None:
+    repo = _init_repo_with_commits(tmp_path / "repo")
+    store_dir = tmp_path / "store"
+
+    in_s = io.StringIO("push refs/heads/main:refs/heads/main\n\n")
+    out_s = io.StringIO()
+    helper = RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s, out_stream=out_s
+    )
+    helper.run()
+
+    store = BundleStore.load_store(store_dir)
+
+    with patch(
+        "bundlestore.compaction.create_bundle", side_effect=Exception("Bundle creation failed")
+    ):
+        with pytest.raises(CompactionError, match="Failed to create delta bundle"):
+            minor_compaction(store)
+
+    with patch(
+        "bundlestore.compaction.create_bundle", side_effect=Exception("Snapshot creation failed")
+    ):
+        with pytest.raises(CompactionError, match="Failed to create major snapshot bundle"):
+            major_compaction(store)
+
+
+def test_cli_compact_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = _init_repo_with_commits(tmp_path / "repo")
+    store_dir = tmp_path / "store"
+
+    # Push commit
+    in_s = io.StringIO("push refs/heads/main:refs/heads/main\n\n")
+    out_s = io.StringIO()
+    helper = RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s, out_stream=out_s
+    )
+    helper.run()
+
+    # CLI minor compact
+    ret = main(["compact", str(store_dir)])
+    assert ret == 0
+    assert "Minor compaction completed" in capsys.readouterr().out
+
+    # CLI minor compact when empty
+    ret_empty = main(["compact", str(store_dir)])
+    assert ret_empty == 0
+    assert "No incoming bundles to compact." in capsys.readouterr().out
+
+    # CLI major compact
+    ret_major = main(["compact", str(store_dir), "--major"])
+    assert ret_major == 0
+    assert "Major compaction completed" in capsys.readouterr().out
+
+    # CLI compact failure
+    ret_fail = main(["compact", str(tmp_path / "nonexistent")])
+    assert ret_fail == 1
+    assert "Error:" in capsys.readouterr().err
+
+
+def test_compaction_missing_base_snapshot_file(tmp_path: Path) -> None:
+    repo = _init_repo_with_commits(tmp_path / "repo")
+    store_dir = tmp_path / "store"
+    in_s = io.StringIO("push refs/heads/main:refs/heads/main\n\n")
+    out_s = io.StringIO()
+    helper = RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s, out_stream=out_s
+    )
+    helper.run()
+
+    store = BundleStore.load_store(store_dir)
+    manifest = store.read_manifest()
+    manifest.base_snapshot = "ghost.bundle"
+    store.write_manifest(manifest)
+
+    with pytest.raises(CompactionError, match="Base snapshot bundle missing"):
+        minor_compaction(store)
+
+    with pytest.raises(CompactionError, match="Base snapshot bundle missing"):
+        major_compaction(store)
