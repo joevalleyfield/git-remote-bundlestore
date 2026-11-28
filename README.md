@@ -40,16 +40,16 @@ Instead of mutating refs and writing loose objects in place, `git-remote-bundles
 
 1. **Write Once, Read Many (WORM)**: Files in `incoming/`, `deltas/`, `snapshots/`, and `journal/` are strictly immutable. Once written, they are never edited in place.
 2. **Lock-Free Pushes**: Clients push by writing a unique bundle into `incoming/` along with an atomic generation claim. No client ever takes a global repository lock.
-3. **Deterministic Divergence Handling**: If two machines push concurrently without having fetched, both bundles safely land in `incoming/`. On reconcile, the earliest timestamped bundle updates the main branch tip; the second branch head appears as `refs/remotes/<remote>/<branch>-diverged-<client>`, allowing clean Git-native merges with zero data loss.
+3. **Deterministic Divergence Handling**: If two machines push concurrently without having fetched, both bundles safely land in `incoming/`. On reconcile, the earliest timestamped bundle updates the main branch tip; the second branch head appears as `refs/remotes/<remote>/<branch>-diverged-<client>-<hash>`, allowing clean Git-native merges with zero data loss.
 4. **Two-Tier Compaction**:
    - **Minor Compaction**: Consolidates raw `incoming/` pushes into linear `deltas/` bundles and appends to the `journal/`.
-   - **Major Compaction**: Unpacks deltas and snapshots into a consolidated `base-<date>-<hash>.bundle` and updates `manifest.json`.
+   - **Major Compaction**: Unpacks deltas and snapshots into a consolidated `base-<timestamp>-<hash>.bundle` and updates `manifest.json`.
 
 ---
 
 ## 3. Git-Native Ergonomics
 
-`git-remote-bundlestore` requires no server daemons, no background background workers, and no SSH setup. It is a standard Git remote helper invoked automatically by Git when using the `bundlestore::` protocol prefix.
+`git-remote-bundlestore` requires no server daemons, no background workers, and no SSH setup. It is a standard Git remote helper invoked automatically by Git when using the `bundlestore::` protocol prefix.
 
 ### Adding a Remote
 ```bash
@@ -65,6 +65,23 @@ git pull cloud main
 
 # Clone directly from a store
 git clone bundlestore:///Users/tim/Dropbox/GitStores/myproject.bundlestore myproject
+```
+
+### Store Management CLI
+The `bundlestore` utility inspects and compacts stores directly:
+```bash
+# Initialize a store explicitly (optional; first push also initializes)
+bundlestore init /Users/tim/Dropbox/GitStores/myproject.bundlestore
+
+# Inspect store manifest, journal sequence, and bundle counts
+bundlestore status /Users/tim/Dropbox/GitStores/myproject.bundlestore
+
+# List reconciled remote references
+bundlestore refs /Users/tim/Dropbox/GitStores/myproject.bundlestore
+
+# Consolidate incoming pushes into a delta bundle (or add --major for a base snapshot)
+bundlestore compact /Users/tim/Dropbox/GitStores/myproject.bundlestore
+bundlestore compact --major /Users/tim/Dropbox/GitStores/myproject.bundlestore
 ```
 
 ---
