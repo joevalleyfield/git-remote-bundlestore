@@ -42,8 +42,8 @@ Instead of mutating refs and writing loose objects in place, `git-remote-bundles
 2. **Lock-Free Pushes**: Clients push by writing a unique bundle into `incoming/` along with an atomic generation claim. No client ever takes a global repository lock.
 3. **Deterministic Divergence Handling**: If two machines push concurrently without having fetched, both bundles safely land in `incoming/`. On reconcile, the earliest timestamped bundle updates the main branch tip; the second branch head appears as `refs/remotes/<remote>/<branch>-diverged-<client>-<hash>`, allowing clean Git-native merges with zero data loss.
 4. **Two-Tier Compaction**:
-   - **Minor Compaction**: Consolidates raw `incoming/` pushes into linear `deltas/` bundles and appends to the `journal/`.
-   - **Major Compaction**: Unpacks deltas and snapshots into a consolidated `base-<timestamp>-<hash>.bundle` and updates `manifest.json`.
+   - **Minor Compaction**: Consolidates raw `incoming/` pushes into linear `deltas/` bundles and retires processed `incoming/` files.
+   - **Major Compaction**: Unpacks snapshots, deltas, and any pending `incoming/` pushes into a consolidated `base-<timestamp>-<hash>.bundle`, updates `manifest.json`, and retires superseded bundles.
 
 ---
 
@@ -102,7 +102,7 @@ Git                              git-remote-bundlestore
  │                                       │
  │  list                                 │
  ├──────────────────────────────────────>│
- │  [Reconcile journal & deltas]         │
+ │  [Reconcile manifest & journal]       │
  │  4f8a1b2c3d4e5f... refs/heads/main    │
  │  @refs/heads/main HEAD                │
  │  \n                                   │
