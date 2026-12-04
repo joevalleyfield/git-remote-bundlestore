@@ -6,7 +6,7 @@
 ## 0. Focus Queue
 
 <!-- WORKBOARD:NOW:START -->
-- _No open tasks._
+- **[`261204-replace-seq-with-timestamp-hash-ordering`]** Journal entries are ordered deterministically by `(timestamp, new_oid, entry_id)` (independent of local `seq` guesses). `Manifest` tracks `compacted_e...
 <!-- WORKBOARD:NOW:END -->
 
 ## 1. Relationship Tree
