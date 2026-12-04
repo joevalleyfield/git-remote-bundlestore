@@ -45,13 +45,15 @@ Fix `BundleStore.reconcile_refs()` so two independent root pushes (`old_oid=None
 - Add unit and BDD tests for colliding independent root commits.
 
 ## Evidence
-- `uv run pytest` passes with 100% statement and branch coverage.
+- `uv run pytest`: 53 passed with 100.00% statement and branch coverage (682 statements, 188 branches, 0 missing).
+- Added unit test `test_reconcile_refs_colliding_disconnected_roots` in `tests/test_store.py` and BDD scenario `Colliding disconnected root histories on the same branch` in `tests/features/multi_client_sync.feature`.
 
 ## Decisions
+- Changed `is_initial = current_tip is None` in `BundleStore.reconcile_refs()` so a push with `old_oid=None` only claims `entry.ref_name` when the ref does not yet exist; if `current_tip` is already set and `new_oid != current_tip`, it branches to `<ref>-diverged-<client_id>-<oid[:8]>`.
 
 ## Open Fronts
 
 ## Next Actions
-- [ ] Update `is_initial` in `src/bundlestore/store.py` (`reconcile_refs()`).
-- [ ] Add unit test in `tests/test_store.py` for colliding `old_oid=None` pushes.
-- [ ] Add BDD scenario for two independent repos pushing initial commits to `main`.
+- [x] Update `is_initial` in `src/bundlestore/store.py` (`reconcile_refs()`).
+- [x] Add unit test in `tests/test_store.py` for colliding `old_oid=None` pushes.
+- [x] Add BDD scenario for two independent repos pushing initial commits to `main`.

@@ -308,6 +308,38 @@ def test_reconcile_refs_linear_and_divergence(tmp_path: Path) -> None:
     assert diverged_ref in reconciled_after_delete
 
 
+def test_reconcile_refs_colliding_disconnected_roots(tmp_path: Path) -> None:
+    store = BundleStore.init_store(tmp_path / "test.store")
+
+    e1 = JournalEntry(
+        seq=1,
+        entry_id="e1",
+        client_id="hostA",
+        timestamp="2026-12-04T00:00:01Z",
+        bundle_file="incoming/e1.bundle",
+        ref_name="refs/heads/main",
+        old_oid=None,
+        new_oid="aaaa" * 10,
+    )
+    e2 = JournalEntry(
+        seq=2,
+        entry_id="e2",
+        client_id="hostB",
+        timestamp="2026-12-04T00:00:02Z",
+        bundle_file="incoming/e2.bundle",
+        ref_name="refs/heads/main",
+        old_oid=None,
+        new_oid="dddd" * 10,
+    )
+    store.record_journal_entry(e1)
+    store.record_journal_entry(e2)
+
+    reconciled = store.reconcile_refs()
+    assert reconciled["refs/heads/main"] == "aaaa" * 10
+    diverged_ref = f"refs/heads/main-diverged-hostB-{('dddd' * 10)[:8]}"
+    assert reconciled[diverged_ref] == "dddd" * 10
+
+
 def test_reconcile_refs_skips_manifest_seq(tmp_path: Path) -> None:
     store = BundleStore.init_store(tmp_path / "test.store")
     manifest = store.read_manifest()

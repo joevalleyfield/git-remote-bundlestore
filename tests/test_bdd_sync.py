@@ -285,3 +285,38 @@ def step_client_b_checkout_feature(bdd_ctx: dict[str, Any]) -> None:
     b_tip = _run_git(["rev-parse", "HEAD"], client_b, bdd_ctx["env"])
     assert b_tip == bdd_ctx["feature_tip"]
     assert (client_b / "feature.txt").read_text() == "Feature Alpha\n"
+
+
+# --- Scenario 5: Colliding disconnected root histories ---
+
+
+@given('Client B initializes an independent repository with its own initial commit on "main"')
+def step_client_b_independent_init(tmp_path: Path, bdd_ctx: dict[str, Any]) -> None:
+    client_b = _init_client_repo(tmp_path / "client_b", "Client B", bdd_ctx["env"])
+    (client_b / "b_root.txt").write_text("# Independent root by Client B\n")
+    _run_git(["add", "."], client_b, bdd_ctx["env"])
+    _run_git(["commit", "-m", "Independent root from B"], client_b, bdd_ctx["env"])
+    store_path = bdd_ctx["store_path"]
+    _run_git(["remote", "add", "cloud", f"bundlestore::{store_path}"], client_b, bdd_ctx["env"])
+    bdd_ctx["client_b"] = client_b
+
+
+@when('Client B pushes its independent "main" without fetching')
+def step_client_b_push_independent(bdd_ctx: dict[str, Any]) -> None:
+    client_b = bdd_ctx["client_b"]
+    b_env = {**bdd_ctx["env"], "BUNDLESTORE_CLIENT_ID": "client_b"}
+    _run_git(["push", "cloud", "main"], client_b, b_env)
+
+
+@then('Client A can merge the unrelated diverged root cleanly into "main"')
+def step_client_a_merge_unrelated_diverged(bdd_ctx: dict[str, Any]) -> None:
+    client_a = bdd_ctx["client_a"]
+    diverged_ref = bdd_ctx["diverged_ref"]
+    short_diverged = diverged_ref.replace("refs/heads/", "")
+    _run_git(
+        ["merge", "--allow-unrelated-histories", "--no-edit", f"cloud/{short_diverged}"],
+        client_a,
+        bdd_ctx["env"],
+    )
+    assert (client_a / "README.md").exists()
+    assert (client_a / "b_root.txt").exists()

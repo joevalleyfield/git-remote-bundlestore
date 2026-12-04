@@ -267,7 +267,7 @@ class BundleStore:
                 continue
 
             current_tip = refs.get(entry.ref_name)
-            is_initial = current_tip is None or entry.old_oid in (None, "", NULL_OID)
+            is_initial = current_tip is None
             matches_expected_base = current_tip == entry.old_oid
 
             if is_initial or matches_expected_base:

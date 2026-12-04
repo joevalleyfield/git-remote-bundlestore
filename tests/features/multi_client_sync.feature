@@ -33,3 +33,13 @@ Feature: Multi-Client Concurrent Push and Fetch over Cloud Bundlestore
     When Client A creates and pushes a new branch "feature-alpha"
     And Client B fetches from the cloud store
     Then Client B can check out "feature-alpha" with all commits from Client A
+
+  Scenario: Colliding disconnected root histories on the same branch
+    Given a shared cloud store at "cloud.bundlestore"
+    And Client A initializes a local repository with an initial commit on "main"
+    And Client B initializes an independent repository with its own initial commit on "main"
+    When Client A pushes branch "main" to the cloud store
+    And Client B pushes its independent "main" without fetching
+    Then the cloud store references include "main" and a diverged ref for Client B
+    When Client A fetches all branches from the cloud store
+    Then Client A can merge the unrelated diverged root cleanly into "main"
