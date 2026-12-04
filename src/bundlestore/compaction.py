@@ -107,11 +107,17 @@ def major_compaction(store: BundleStore) -> Path:
     self-contained base bundle in 'snapshots/base-<timestamp>-<hash>.bundle'.
     Updates manifest.json and cleans up retired bundles.
     """
+    manifest = store.read_manifest()
+    journal_entries = store.list_journal_entries()
+    latest_seq = max((e.seq for e in journal_entries), default=manifest.last_journal_seq)
+
     reconciled_refs = store.reconcile_refs()
     if not reconciled_refs:
         raise CompactionError("Cannot compact store with no active references")
 
-    manifest = store.read_manifest()
+    deltas_to_retire = store.list_bundles("deltas")
+    incoming_to_retire = store.list_bundles("incoming")
+    snapshots_to_retire = store.list_bundles("snapshots")
     store.snapshots_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -131,11 +137,11 @@ def major_compaction(store: BundleStore) -> Path:
             unbundle(tmp_repo, base_file)
 
         # Unbundle deltas
-        for delta_path in store.list_bundles("deltas"):
+        for delta_path in deltas_to_retire:
             unbundle(tmp_repo, delta_path)
 
         # Unbundle incoming
-        for inc_path in store.list_bundles("incoming"):
+        for inc_path in incoming_to_retire:
             unbundle(tmp_repo, inc_path)
 
         # Update refs in temporary repo
@@ -161,20 +167,17 @@ def major_compaction(store: BundleStore) -> Path:
             raise CompactionError(f"Failed to create major snapshot bundle: {exc}") from exc
 
         # Atomically update manifest
-        journal_entries = store.list_journal_entries()
-        latest_seq = max((e.seq for e in journal_entries), default=manifest.last_journal_seq)
-
         manifest.base_snapshot = new_base_name
         manifest.refs = dict(reconciled_refs)
         manifest.last_journal_seq = latest_seq
         store.write_manifest(manifest)
 
-        # Clean up retired deltas and incoming bundles
-        for delta_path in store.list_bundles("deltas"):
+        # Clean up retired deltas, incoming, and old snapshot bundles
+        for delta_path in deltas_to_retire:
             delta_path.unlink(missing_ok=True)
-        for inc_path in store.list_bundles("incoming"):
+        for inc_path in incoming_to_retire:
             inc_path.unlink(missing_ok=True)
-        for old_base in store.list_bundles("snapshots"):
+        for old_base in snapshots_to_retire:
             if old_base.name != new_base_name:
                 old_base.unlink(missing_ok=True)
 

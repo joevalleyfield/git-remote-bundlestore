@@ -46,14 +46,16 @@ Add hostile/stress concurrency tests for simultaneous multi-client pushes and co
 - Add parallel/hostile concurrency stress tests in `tests/`.
 
 ## Evidence
-- `uv run pytest` passes with 100% statement and branch coverage.
-- Stress tests pass across repeated runs without lost commits or ref corruption.
+- `uv run pytest`: 56 passed with 100.00% statement and branch coverage (693 statements, 192 branches, 0 missing).
+- Added `tests/test_concurrency_stress.py` covering 5-client parallel `ThreadPoolExecutor` + `Barrier` pushes, repeated divergence from the same client (which also uncovered and fixed out-of-order `unbundle` in `RemoteHelper.handle_fetch()`), and mid-flight push during `major_compaction()`.
 
 ## Decisions
+- `major_compaction()` now snapshots `journal_entries` (`latest_seq`), `deltas_to_retire`, `incoming_to_retire`, and `snapshots_to_retire` before creating the new snapshot so concurrent pushes arriving mid-compaction are never deleted or skipped.
+- `RemoteHelper.handle_fetch()` now unbundles in a multi-pass retry loop until no further progress can be made, so same-second or out-of-order bundles succeed once their prerequisites are unbundled.
 
 ## Open Fronts
 
 ## Next Actions
-- [ ] Fix `major_compaction()` in `src/bundlestore/compaction.py` so cleanup only unlinks the exact `deltas` and `incoming` files it actually unbundled.
-- [ ] Add multi-process parallel push stress tests (including `seq` collisions and repeated divergences).
-- [ ] Add concurrent push + compaction race tests.
+- [x] Fix `major_compaction()` in `src/bundlestore/compaction.py` so cleanup only unlinks the exact `deltas` and `incoming` files it actually unbundled.
+- [x] Add multi-process parallel push stress tests (including `seq` collisions and repeated divergences).
+- [x] Add concurrent push + compaction race tests.

@@ -306,14 +306,26 @@ class RemoteHelper:
 
         store = self._get_store(create_if_missing=False)
         if store is not None:
-            # Unbundle all bundles from snapshots, deltas, and incoming
+            # Unbundle all bundles from snapshots, deltas, and incoming.
+            # Retry in passes so bundles that sort out of causal order
+            # (e.g. same-second pushes or lagged sync) succeed once their
+            # prerequisites are unbundled.
+            pending: list[Path] = []
             for category in ("snapshots", "deltas", "incoming"):
-                bundles = store.list_bundles(category)
-                for bundle_path in bundles:
+                pending.extend(store.list_bundles(category))
+
+            while pending:
+                next_pending: list[Path] = []
+                made_progress = False
+                for bundle_path in pending:
                     try:
                         unbundle(self.repo_path, bundle_path)
+                        made_progress = True
                     except Exception:
-                        pass
+                        next_pending.append(bundle_path)
+                if not made_progress:
+                    break
+                pending = next_pending
 
         self.out_stream.write("\n")
         self.out_stream.flush()
