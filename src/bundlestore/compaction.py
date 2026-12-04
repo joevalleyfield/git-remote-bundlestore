@@ -70,12 +70,18 @@ def minor_compaction(store: BundleStore) -> Path | None:
 
         # Update refs in temporary bare repo
         for ref_name, oid in reconciled_refs.items():
-            subprocess.run(
-                ["git", "-C", str(tmp_repo), "update-ref", ref_name, oid],
-                check=True,
-                capture_output=True,
-                env=_clean_env(),
-            )
+            try:
+                subprocess.run(
+                    ["git", "-C", str(tmp_repo), "update-ref", ref_name, oid],
+                    check=True,
+                    capture_output=True,
+                    env=_clean_env(),
+                )
+            except subprocess.CalledProcessError as exc:
+                raise CompactionError(
+                    f"Cannot compact: missing objects for {ref_name} ({oid[:8]}); "
+                    "cloud sync may be incomplete"
+                ) from exc
 
         existing_deltas = store.list_bundles("deltas")
         seq_num = len(existing_deltas) + 1
@@ -146,12 +152,18 @@ def major_compaction(store: BundleStore) -> Path:
 
         # Update refs in temporary repo
         for ref_name, oid in reconciled_refs.items():
-            subprocess.run(
-                ["git", "-C", str(tmp_repo), "update-ref", ref_name, oid],
-                check=True,
-                capture_output=True,
-                env=_clean_env(),
-            )
+            try:
+                subprocess.run(
+                    ["git", "-C", str(tmp_repo), "update-ref", ref_name, oid],
+                    check=True,
+                    capture_output=True,
+                    env=_clean_env(),
+                )
+            except subprocess.CalledProcessError as exc:
+                raise CompactionError(
+                    f"Cannot compact: missing objects for {ref_name} ({oid[:8]}); "
+                    "cloud sync may be incomplete"
+                ) from exc
 
         ts = int(datetime.now().timestamp())
         first_ref_oid = next(iter(reconciled_refs.values()))

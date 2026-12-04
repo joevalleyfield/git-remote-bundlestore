@@ -6,7 +6,7 @@
 ## 0. Focus Queue
 
 <!-- WORKBOARD:NOW:START -->
-- **[`261204-cloud-sync-lag-partial-order`]** When cloud sync is mid-flight or lagged (e.g., `journal/*.json` is present before its `incoming/*.bundle`, or `incoming/*.bundle` is present without i...
+- _No open tasks._
 <!-- WORKBOARD:NOW:END -->
 
 ## 1. Relationship Tree
@@ -32,6 +32,7 @@
 <!-- WORKBOARD:CLOSED:START -->
 - **[`261204-disconnected-root-history-divergence`]** - `uv run pytest`: 53 passed with 100.00% statement and branch coverage (682 statements, 188 branches, 0 missing).
 - **[`261204-concurrent-push-race-and-stress`]** - `uv run pytest`: 56 passed with 100.00% statement and branch coverage (693 statements, 192 branches, 0 missing).
+- **[`261204-cloud-sync-lag-partial-order`]** - `uv run pytest`: 60 passed with 100.00% statement and branch coverage (718 statements, 202 branches, 0 missing).
 - **[`260923-storage-schema-journal`]** - `uv run pytest`: 17 passed in 0.38s with 100.00% statement and branch coverage (205 statements, 42 branches, 0 missing
 - **[`260923-scaffold-project-disciplines`]** - `uvt run pytest`: 1 passed in 0.02s with 100.00% statement and branch coverage (`--cov-fail-under=100`).
 - **[`260923-remote-helper-wire-protocol`]** - `uv run pytest`: 40 passed in 0.84s with 100.00% statement and branch coverage (534 statements, 140 branches, 0 missin

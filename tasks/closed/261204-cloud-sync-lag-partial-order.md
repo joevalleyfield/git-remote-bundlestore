@@ -53,14 +53,18 @@ Handle partial and out-of-order cloud-folder synchronization (journal entries ar
 - Add unit and BDD tests simulating partial sync, out-of-order arrival, and retry convergence.
 
 ## Evidence
-- `uv run pytest` passes with 100% statement and branch coverage.
-- Simulated partial/out-of-order sync scenarios pass deterministically after retry.
+- `uv run pytest`: 60 passed with 100.00% statement and branch coverage (718 statements, 202 branches, 0 missing).
+- `uv run ruff check .`, `uv run ruff format --check .`, and `uv run mypy src tests` all pass with zero issues.
+- Added BDD scenarios in `tests/features/multi_client_sync.feature` and `tests/test_bdd_sync.py` for partial sync (journal before bundle) and out-of-order arrival (`Step-2` before `Step-1`) with retry convergence, plus compaction & remote-helper unit tests in `tests/test_concurrency_stress.py`.
 
 ## Decisions
+- `RemoteHelper.handle_fetch()` unbundles in multi-pass dependency order and verifies via `git cat-file -e` that every requested SHA exists locally; if any are missing, it prints a retryable `sync incomplete` error to `err_stream` and exits `1` from `run()` so Git aborts cleanly without mutating local tracking refs.
+- `minor_compaction()` and `major_compaction()` catch `subprocess.CalledProcessError` on `git update-ref` and raise `CompactionError` before creating or retiring any bundles if a reconciled ref's objects haven't synced yet.
+- Documented the sync-lag and partial-arrival guarantees in `README.md`.
 
 ## Open Fronts
 
 ## Next Actions
-- [ ] Design the exact try/fail/retry and out-of-order reconciliation rules in `README.md` / design notes.
-- [ ] Implement sync-lag resilience in `store.py` and `remote_helper.py` with 100% test coverage.
-- [ ] Add simulated cloud sync lag & out-of-order arrival scenarios to `tests/features/multi_client_sync.feature` and `tests/test_bdd_sync.py`.
+- [x] Design the exact try/fail/retry and out-of-order reconciliation rules in `README.md` / design notes.
+- [x] Implement sync-lag resilience in `store.py` and `remote_helper.py` with 100% test coverage.
+- [x] Add simulated cloud sync lag & out-of-order arrival scenarios to `tests/features/multi_client_sync.feature` and `tests/test_bdd_sync.py`.

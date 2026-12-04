@@ -224,9 +224,17 @@ def test_fetch_uninitialized_store_and_unbundle_failure(tmp_path: Path) -> None:
 
     in_s2 = io.StringIO("fetch 1111 refs/heads/main\n\n")
     out_s2 = io.StringIO()
-    helper2 = RemoteHelper("origin", str(tmp_path / "store"), in_stream=in_s2, out_stream=out_s2)
-    helper2.run()
-    assert out_s2.getvalue() == "\n"
+    err_s2 = io.StringIO()
+    helper2 = RemoteHelper(
+        "origin",
+        str(tmp_path / "store"),
+        in_stream=in_s2,
+        out_stream=out_s2,
+        err_stream=err_s2,
+    )
+    assert helper2.run() == 1
+    assert out_s2.getvalue() == ""
+    assert "sync incomplete" in err_s2.getvalue().lower()
 
 
 def test_unknown_command(tmp_path: Path) -> None:
@@ -269,12 +277,18 @@ def test_push_and_fetch_batch_multiple_lines_and_eof(tmp_path: Path) -> None:
     assert "ok refs/heads/branch2\n" in out_push.getvalue()
 
     # Fetch batch with multiple lines and EOF termination (no trailing newline)
-    in_fetch = io.StringIO("fetch 1111 refs/heads/main\nfetch 2222 refs/heads/branch2")
+    head_oid = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    in_fetch = io.StringIO(f"fetch {head_oid} refs/heads/main\nfetch {head_oid} refs/heads/branch2")
     out_fetch = io.StringIO()
     helper_fetch = RemoteHelper(
         "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_fetch, out_stream=out_fetch
     )
-    helper_fetch.run()
+    assert helper_fetch.run() == 0
     assert out_fetch.getvalue() == "\n"
 
 

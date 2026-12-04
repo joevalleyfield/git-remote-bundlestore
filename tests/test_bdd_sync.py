@@ -5,6 +5,7 @@ BDD Acceptance Step Definitions for Multi-Client Synchronization.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -320,3 +321,144 @@ def step_client_a_merge_unrelated_diverged(bdd_ctx: dict[str, Any]) -> None:
     )
     assert (client_a / "README.md").exists()
     assert (client_a / "b_root.txt").exists()
+
+
+# --- Scenarios 6 & 7: Cloud sync lag & out-of-order arrival ---
+
+
+@given('Client A and Client B synchronized on branch "main" via separate synced stores')
+def step_clients_separate_synced_stores(tmp_path: Path, bdd_ctx: dict[str, Any]) -> None:
+    store_a = tmp_path / "store_a.bundlestore"
+    store_b = tmp_path / "store_b.bundlestore"
+
+    client_a = _init_client_repo(tmp_path / "client_a", "Client A", bdd_ctx["env"])
+    (client_a / "README.md").write_text("# Sync Lag Test\n")
+    _run_git(["add", "."], client_a, bdd_ctx["env"])
+    _run_git(["commit", "-m", "Root commit"], client_a, bdd_ctx["env"])
+    _run_git(["remote", "add", "cloud", f"bundlestore::{store_a}"], client_a, bdd_ctx["env"])
+    _run_git(["push", "cloud", "main"], client_a, bdd_ctx["env"])
+
+    shutil.copytree(store_a, store_b)
+
+    client_b = _init_client_repo(tmp_path / "client_b", "Client B", bdd_ctx["env"])
+    _run_git(["remote", "add", "cloud", f"bundlestore::{store_b}"], client_b, bdd_ctx["env"])
+    _run_git(["fetch", "cloud"], client_b, bdd_ctx["env"])
+    _run_git(["checkout", "-b", "main", "cloud/main"], client_b, bdd_ctx["env"])
+
+    bdd_ctx["store_a"] = store_a
+    bdd_ctx["store_b"] = store_b
+    bdd_ctx["client_a"] = client_a
+    bdd_ctx["client_b"] = client_b
+    bdd_ctx["baseline_journal"] = {p.name for p in (store_a / "journal").glob("*.json")}
+    bdd_ctx["baseline_incoming"] = {p.name for p in (store_a / "incoming").glob("*.bundle")}
+
+
+@when('Client A commits and pushes "Lag-1" to "main"')
+def step_client_a_push_lag1(bdd_ctx: dict[str, Any]) -> None:
+    client_a = bdd_ctx["client_a"]
+    (client_a / "lag1.txt").write_text("lag1\n")
+    _run_git(["add", "."], client_a, bdd_ctx["env"])
+    _run_git(["commit", "-m", "Lag-1"], client_a, bdd_ctx["env"])
+    _run_git(["push", "cloud", "main"], client_a, bdd_ctx["env"])
+
+
+@when('only the journal entry for "Lag-1" syncs to Client B\'s store')
+def step_sync_only_journal_lag1(bdd_ctx: dict[str, Any]) -> None:
+    store_a: Path = bdd_ctx["store_a"]
+    store_b: Path = bdd_ctx["store_b"]
+    new_journals = [
+        p for p in (store_a / "journal").glob("*.json") if p.name not in bdd_ctx["baseline_journal"]
+    ]
+    assert len(new_journals) == 1
+    shutil.copy2(new_journals[0], store_b / "journal" / new_journals[0].name)
+
+
+@then("Client B's fetch fails gracefully with a retryable sync-incomplete error")
+def step_client_b_fetch_fails_gracefully(bdd_ctx: dict[str, Any]) -> None:
+    client_b = bdd_ctx["client_b"]
+    res = subprocess.run(
+        ["git", "fetch", "cloud"],
+        cwd=str(client_b),
+        env=bdd_ctx["env"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert "sync incomplete" in res.stderr.lower()
+
+
+@when('the incoming bundle for "Lag-1" finishes syncing to Client B\'s store')
+def step_sync_bundle_lag1(bdd_ctx: dict[str, Any]) -> None:
+    store_a: Path = bdd_ctx["store_a"]
+    store_b: Path = bdd_ctx["store_b"]
+    new_bundles = [
+        p
+        for p in (store_a / "incoming").glob("*.bundle")
+        if p.name not in bdd_ctx["baseline_incoming"]
+    ]
+    assert len(new_bundles) == 1
+    shutil.copy2(new_bundles[0], store_b / "incoming" / new_bundles[0].name)
+
+
+@then('Client B retries fetch and fast-forwards "main" to match Client A')
+def step_client_b_retry_and_ff(bdd_ctx: dict[str, Any]) -> None:
+    client_a = bdd_ctx["client_a"]
+    client_b = bdd_ctx["client_b"]
+    _run_git(["fetch", "cloud"], client_b, bdd_ctx["env"])
+    _run_git(["merge", "--ff-only", "cloud/main"], client_b, bdd_ctx["env"])
+    tip_a = _run_git(["rev-parse", "HEAD"], client_a, bdd_ctx["env"])
+    tip_b = _run_git(["rev-parse", "HEAD"], client_b, bdd_ctx["env"])
+    assert tip_a == tip_b
+
+
+@when('Client A pushes "Step-1" and "Step-2" sequentially to "main"')
+def step_client_a_push_step1_step2(bdd_ctx: dict[str, Any]) -> None:
+    client_a = bdd_ctx["client_a"]
+    store_a: Path = bdd_ctx["store_a"]
+
+    (client_a / "step1.txt").write_text("step1\n")
+    _run_git(["add", "."], client_a, bdd_ctx["env"])
+    _run_git(["commit", "-m", "Step-1"], client_a, bdd_ctx["env"])
+    _run_git(["push", "cloud", "main"], client_a, bdd_ctx["env"])
+
+    bdd_ctx["step1_journals"] = {
+        p.name
+        for p in (store_a / "journal").glob("*.json")
+        if p.name not in bdd_ctx["baseline_journal"]
+    }
+    bdd_ctx["step1_bundles"] = {
+        p.name
+        for p in (store_a / "incoming").glob("*.bundle")
+        if p.name not in bdd_ctx["baseline_incoming"]
+    }
+
+    (client_a / "step2.txt").write_text("step2\n")
+    _run_git(["add", "."], client_a, bdd_ctx["env"])
+    _run_git(["commit", "-m", "Step-2"], client_a, bdd_ctx["env"])
+    _run_git(["push", "cloud", "main"], client_a, bdd_ctx["env"])
+
+
+@when('only "Step-2" syncs to Client B\'s store out of order')
+def step_sync_only_step2(bdd_ctx: dict[str, Any]) -> None:
+    store_a: Path = bdd_ctx["store_a"]
+    store_b: Path = bdd_ctx["store_b"]
+    skip_j = bdd_ctx["baseline_journal"] | bdd_ctx["step1_journals"]
+    skip_b = bdd_ctx["baseline_incoming"] | bdd_ctx["step1_bundles"]
+
+    for p in (store_a / "journal").glob("*.json"):
+        if p.name not in skip_j:
+            shutil.copy2(p, store_b / "journal" / p.name)
+    for p in (store_a / "incoming").glob("*.bundle"):
+        if p.name not in skip_b:
+            shutil.copy2(p, store_b / "incoming" / p.name)
+
+
+@when('"Step-1" finishes syncing to Client B\'s store')
+def step_sync_step1(bdd_ctx: dict[str, Any]) -> None:
+    store_a: Path = bdd_ctx["store_a"]
+    store_b: Path = bdd_ctx["store_b"]
+    for name in bdd_ctx["step1_journals"]:
+        shutil.copy2(store_a / "journal" / name, store_b / "journal" / name)
+    for name in bdd_ctx["step1_bundles"]:
+        shutil.copy2(store_a / "incoming" / name, store_b / "incoming" / name)

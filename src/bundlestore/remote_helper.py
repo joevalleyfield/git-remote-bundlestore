@@ -50,6 +50,7 @@ class RemoteHelper:
         repo_path: Path | str | None = None,
         in_stream: TextIO | None = None,
         out_stream: TextIO | None = None,
+        err_stream: TextIO | None = None,
         client_id: str | None = None,
     ) -> None:
         self.remote_name = remote_name
@@ -59,6 +60,8 @@ class RemoteHelper:
         self.repo_path = Path(git_dir).resolve()
         self.in_stream = in_stream or sys.stdin
         self.out_stream = out_stream or sys.stdout
+        self.err_stream = err_stream or sys.stderr
+        self._exit_code = 0
 
         if client_id:
             self.client_id = client_id
@@ -100,12 +103,14 @@ class RemoteHelper:
                 self.handle_push(command)
             elif command.startswith("fetch"):
                 self.handle_fetch(command)
+                if self._exit_code != 0:
+                    break
             else:
                 # Unsupported command
                 self.out_stream.write("\n")
                 self.out_stream.flush()
 
-        return 0
+        return self._exit_code
 
     def handle_capabilities(self) -> None:
         """
@@ -326,6 +331,31 @@ class RemoteHelper:
                 if not made_progress:
                     break
                 pending = next_pending
+
+            # Verify every requested commit is now present in the local repo
+            missing: list[tuple[str, str]] = []
+            for fline in fetch_lines:
+                parts = fline.split(maxsplit=2)
+                if len(parts) < 3:
+                    continue
+                sha, ref_name = parts[1], parts[2]
+                check_res = subprocess.run(
+                    ["git", "-C", str(self.repo_path), "cat-file", "-e", sha],
+                    env=self._clean_env(),
+                    capture_output=True,
+                )
+                if check_res.returncode != 0:
+                    missing.append((sha, ref_name))
+
+            if missing:
+                details = ", ".join(f"{ref} ({sha[:8]})" for sha, ref in missing)
+                self.err_stream.write(
+                    f"bundlestore: sync incomplete for {details}; "
+                    "bundle or prerequisite may still be syncing — retry shortly\n"
+                )
+                self.err_stream.flush()
+                self._exit_code = 1
+                return
 
         self.out_stream.write("\n")
         self.out_stream.flush()

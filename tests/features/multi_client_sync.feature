@@ -43,3 +43,19 @@ Feature: Multi-Client Concurrent Push and Fetch over Cloud Bundlestore
     Then the cloud store references include "main" and a diverged ref for Client B
     When Client A fetches all branches from the cloud store
     Then Client A can merge the unrelated diverged root cleanly into "main"
+
+  Scenario: Partial sync where journal arrives before incoming bundle
+    Given Client A and Client B synchronized on branch "main" via separate synced stores
+    When Client A commits and pushes "Lag-1" to "main"
+    And only the journal entry for "Lag-1" syncs to Client B's store
+    Then Client B's fetch fails gracefully with a retryable sync-incomplete error
+    When the incoming bundle for "Lag-1" finishes syncing to Client B's store
+    Then Client B retries fetch and fast-forwards "main" to match Client A
+
+  Scenario: Out-of-order journal and bundle arrival converges on retry
+    Given Client A and Client B synchronized on branch "main" via separate synced stores
+    When Client A pushes "Step-1" and "Step-2" sequentially to "main"
+    And only "Step-2" syncs to Client B's store out of order
+    Then Client B's fetch fails gracefully with a retryable sync-incomplete error
+    When "Step-1" finishes syncing to Client B's store
+    Then Client B retries fetch and fast-forwards "main" to match Client A

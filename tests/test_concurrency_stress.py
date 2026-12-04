@@ -5,6 +5,7 @@ and compaction races.
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
@@ -16,7 +17,8 @@ import pytest
 
 from bundlestore import compaction as compaction_mod
 from bundlestore.bundle import create_bundle as real_create_bundle
-from bundlestore.store import BundleStore
+from bundlestore.remote_helper import RemoteHelper
+from bundlestore.store import BundleStore, JournalEntry
 
 
 @pytest.fixture
@@ -61,9 +63,7 @@ def _init_repo(path: Path, name: str, env: dict[str, str]) -> Path:
     return path
 
 
-def test_parallel_multi_client_pushes_converge(
-    tmp_path: Path, helper_env: dict[str, str]
-) -> None:
+def test_parallel_multi_client_pushes_converge(tmp_path: Path, helper_env: dict[str, str]) -> None:
     store_path = tmp_path / "cloud.bundlestore"
 
     # Seed store with base commit from seed repo
@@ -232,3 +232,60 @@ def test_major_compaction_preserves_mid_flight_push(
     snap2 = compaction_mod.major_compaction(store)
     assert snap1 == snap2
     assert snap2.exists()
+
+
+def test_compaction_aborts_cleanly_when_bundle_missing_sync_lag(
+    tmp_path: Path, helper_env: dict[str, str]
+) -> None:
+    store_path = tmp_path / "cloud.bundlestore"
+    client_a = _init_repo(tmp_path / "client_a", "client_a", helper_env)
+    (client_a / "a0.txt").write_text("a0\n")
+    _git(["add", "."], client_a, helper_env)
+    _git(["commit", "-m", "A0"], client_a, helper_env)
+    _git(["remote", "add", "cloud", f"bundlestore::{store_path}"], client_a, helper_env)
+    _git(["push", "cloud", "main"], client_a, helper_env)
+
+    store = BundleStore.load_store(store_path)
+    # Record a journal entry whose bundle has not synced yet
+    store.record_journal_entry(
+        JournalEntry(
+            seq=2,
+            entry_id="lagged01",
+            client_id="client_b",
+            timestamp="2026-12-04T00:00:02Z",
+            bundle_file="incoming/missing-lagged.bundle",
+            ref_name="refs/heads/main",
+            old_oid=store.reconcile_refs()["refs/heads/main"],
+            new_oid="dead" * 10,
+        )
+    )
+
+    with pytest.raises(compaction_mod.CompactionError, match="cloud sync may be incomplete"):
+        compaction_mod.minor_compaction(store)
+    with pytest.raises(compaction_mod.CompactionError, match="cloud sync may be incomplete"):
+        compaction_mod.major_compaction(store)
+    # Original incoming bundle is untouched
+    assert len(store.list_bundles("incoming")) == 1
+
+
+def test_remote_helper_fetch_malformed_and_missing_object(
+    tmp_path: Path, helper_env: dict[str, str]
+) -> None:
+    store_path = tmp_path / "cloud.bundlestore"
+    BundleStore.init_store(store_path)
+    repo = _init_repo(tmp_path / "repo", "repo", helper_env)
+
+    in_s = io.StringIO(f"fetch {'abcd' * 10} refs/heads/main\nfetch\n\n")
+    out_s = io.StringIO()
+    err_s = io.StringIO()
+    helper = RemoteHelper(
+        remote_name="cloud",
+        url=f"bundlestore::{store_path}",
+        repo_path=repo / ".git",
+        in_stream=in_s,
+        out_stream=out_s,
+        err_stream=err_s,
+    )
+    rc = helper.run()
+    assert rc == 1
+    assert "sync incomplete" in err_s.getvalue().lower()

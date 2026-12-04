@@ -44,6 +44,10 @@ Instead of mutating refs and writing loose objects in place, `git-remote-bundles
 4. **Two-Tier Compaction**:
    - **Minor Compaction**: Consolidates raw `incoming/` pushes into linear `deltas/` bundles and retires processed `incoming/` files.
    - **Major Compaction**: Unpacks snapshots, deltas, and any pending `incoming/` pushes into a consolidated `base-<timestamp>-<hash>.bundle`, updates `manifest.json`, and retires superseded bundles.
+5. **Graceful Sync-Lag & Partial-Arrival Handling**:
+   - **Unjournaled Bundles**: Bundles in `incoming/` without a matching `journal/*.json` entry are ignored during `list` until their journal entry syncs.
+   - **Out-of-Order / Lagged Bundles**: `fetch` unbundles in multi-pass dependency order and verifies all requested commits exist locally. If a bundle or prerequisite hasn't finished syncing yet, `fetch` aborts cleanly with a retryable sync-incomplete message without corrupting local refs; retrying once sync completes converges deterministically.
+   - **Safe Compaction**: Compaction validates all reconciled ref tips exist in the unpacked bundle set before creating or retiring any files.
 
 ---
 
