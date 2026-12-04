@@ -1,12 +1,14 @@
 # bundlestore Workboard
 
 > **Status:** Active Development
-> **Last Sync:** 2026-11-27
+> **Last Sync:** 2026-12-04
 
 ## 0. Focus Queue
 
 <!-- WORKBOARD:NOW:START -->
-- _No open tasks._
+- **[`261204-cloud-sync-lag-partial-order`]** When cloud sync is mid-flight or lagged (e.g., `journal/*.json` is present before its `incoming/*.bundle`, or `incoming/*.bundle` is present without i...
+- **[`261204-concurrent-push-race-and-stress`]** A hostile concurrency test suite exercises N-client parallel/interleaved pushes (using subprocesses/threads), `seq` collisions, repeated divergences, ...
+- **[`261204-disconnected-root-history-divergence`]** When `current_tip is None`, an initial push (`old_oid` in `(None, "", NULL_OID)`) sets `refs[entry.ref_name] = entry.new_oid`. When `current_tip is no...
 <!-- WORKBOARD:NOW:END -->
 
 ## 1. Relationship Tree
