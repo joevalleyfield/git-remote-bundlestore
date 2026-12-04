@@ -50,14 +50,18 @@ Eliminate the mutable `manifest.json` single-writer assumption so multiple peers
 - Add simultaneous multi-peer `major_compaction()` and compaction-under-sync-lag stress tests.
 
 ## Evidence
-- `uv run pytest` passes with 100% statement and branch coverage.
-- Multi-peer concurrent `major_compaction()` stress tests pass deterministically without lost commits or regressed manifests.
+- `uv run pytest`: 63 passed with 100.00% statement and branch coverage (768 statements, 206 branches, 0 missing).
+- `uv run ruff check .`, `uv run ruff format --check .`, and `uv run mypy src tests` all pass with zero issues.
+- Added `test_parallel_multi_peer_major_compaction_converges`, `test_worm_manifest_monotonic_and_lagged_snapshot_fallback`, and `test_worm_manifest_error_paths` in `tests/test_concurrency_stress.py`.
 
 ## Decisions
+- Added immutable WORM manifest generations under `manifests/<seq:06d>-<client_id>-<uuid8>.json` written by `major_compaction()` alongside updating `manifest.json` as a convenience pointer.
+- `BundleStore.read_manifest()` selects `max((last_journal_seq, created_at, base_snapshot or ""))` across `manifest.json` and `manifests/*.json` filtered to entries whose `base_snapshot` is `None` or exists in `snapshots/`, preventing stale-peer regression and lagged-snapshot failures.
+- Extracted `_unbundle_ordered()` in `src/bundlestore/compaction.py` so both `minor_compaction()` and `major_compaction()` unbundle in multi-pass dependency order and raise `CompactionError` cleanly on concurrent retirement or sync lag.
 
 ## Open Fronts
 
 ## Next Actions
-- [ ] Design WORM manifest generation format and backward-compatible `read_manifest()` selection in `README.md`.
-- [ ] Implement WORM manifest writes/reads and safe snapshot fallback in `store.py` and `compaction.py`.
-- [ ] Add simultaneous multi-peer `major_compaction()` + sync-lag stress tests in `tests/test_concurrency_stress.py`.
+- [x] Design WORM manifest generation format and backward-compatible `read_manifest()` selection in `README.md`.
+- [x] Implement WORM manifest writes/reads and safe snapshot fallback in `store.py` and `compaction.py`.
+- [x] Add simultaneous multi-peer `major_compaction()` + sync-lag stress tests in `tests/test_concurrency_stress.py`.

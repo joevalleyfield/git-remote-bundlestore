@@ -145,6 +145,7 @@ class BundleStore:
     def __init__(self, root: Path | str) -> None:
         self.root = Path(root).resolve()
         self.manifest_path = self.root / "manifest.json"
+        self.manifests_dir = self.root / "manifests"
         self.journal_dir = self.root / "journal"
         self.snapshots_dir = self.root / "snapshots"
         self.deltas_dir = self.root / "deltas"
@@ -157,6 +158,7 @@ class BundleStore:
             raise InvalidStoreError(f"Store already exists at {store.root}")
 
         store.root.mkdir(parents=True, exist_ok=True)
+        store.manifests_dir.mkdir(parents=True, exist_ok=True)
         store.journal_dir.mkdir(parents=True, exist_ok=True)
         store.snapshots_dir.mkdir(parents=True, exist_ok=True)
         store.deltas_dir.mkdir(parents=True, exist_ok=True)
@@ -186,6 +188,7 @@ class BundleStore:
             raise InvalidStoreError(f"Store missing manifest.json at {store.manifest_path}")
 
         # Ensure layout directories exist
+        store.manifests_dir.mkdir(parents=True, exist_ok=True)
         store.journal_dir.mkdir(parents=True, exist_ok=True)
         store.snapshots_dir.mkdir(parents=True, exist_ok=True)
         store.deltas_dir.mkdir(parents=True, exist_ok=True)
@@ -195,12 +198,59 @@ class BundleStore:
         store.read_manifest()
         return store
 
+    def list_manifest_generations(self) -> list[Manifest]:
+        if not self.manifests_dir.exists():
+            return []
+        manifests: list[Manifest] = []
+        for file in sorted(self.manifests_dir.glob("*.json")):
+            try:
+                content = file.read_text(encoding="utf-8")
+                manifests.append(Manifest.from_json(content))
+            except CorruptStoreError:
+                raise
+            except OSError as exc:
+                raise StoreError(f"Failed to read manifest generation {file}: {exc}") from exc
+        return manifests
+
     def read_manifest(self) -> Manifest:
         try:
             content = self.manifest_path.read_text(encoding="utf-8")
         except OSError as exc:
             raise StoreError(f"Failed to read manifest at {self.manifest_path}: {exc}") from exc
-        return Manifest.from_json(content)
+        base_manifest = Manifest.from_json(content)
+
+        generations = self.list_manifest_generations()
+        if not generations:
+            return base_manifest
+
+        candidates = [base_manifest, *generations]
+        complete = [
+            m
+            for m in candidates
+            if m.base_snapshot is None or (self.snapshots_dir / m.base_snapshot).exists()
+        ]
+        pool = complete or candidates
+        return max(
+            pool,
+            key=lambda m: (m.last_journal_seq, m.created_at, m.base_snapshot or ""),
+        )
+
+    def write_manifest_generation(self, manifest: Manifest, client_id: str = "compactor") -> Path:
+        self.manifests_dir.mkdir(parents=True, exist_ok=True)
+        clean_client = client_id.replace("/", "_").replace(" ", "_")
+        filename = f"{manifest.last_journal_seq:06d}-{clean_client}-{uuid4().hex[:8]}.json"
+        target_path = self.manifests_dir / filename
+        tmp_path = target_path.with_suffix(f".tmp.{os.getpid()}.{uuid4().hex[:8]}")
+        content = manifest.to_json()
+        try:
+            tmp_path.write_text(content, encoding="utf-8")
+            os.replace(tmp_path, target_path)
+        except OSError as exc:
+            tmp_path.unlink(missing_ok=True)
+            raise StoreError(
+                f"Failed to write manifest generation at {target_path}: {exc}"
+            ) from exc
+        return target_path
 
     def write_manifest(self, manifest: Manifest) -> None:
         content = manifest.to_json()

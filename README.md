@@ -22,7 +22,9 @@ Instead of mutating refs and writing loose objects in place, `git-remote-bundles
 
 ```text
 <project>.bundlestore/
-├── manifest.json              <- Latest snapshot state and known generation tips
+├── manifest.json              <- Initial/bootstrap manifest and local pointer
+├── manifests/                 <- WORM compaction manifest generations
+│   └── 000005-macbook-a1b2c3d4.json
 ├── journal/                   <- Append-only log of applied bundle generations
 │   ├── 000001-macbook.json
 │   └── 000002-workstation.json
@@ -38,12 +40,13 @@ Instead of mutating refs and writing loose objects in place, `git-remote-bundles
 
 ### Storage Invariants
 
-1. **Write Once, Read Many (WORM)**: Files in `incoming/`, `deltas/`, `snapshots/`, and `journal/` are strictly immutable. Once written, they are never edited in place.
+1. **Write Once, Read Many (WORM)**: Files in `incoming/`, `deltas/`, `snapshots/`, `journal/`, and `manifests/` are strictly immutable. Once written, they are never edited in place.
 2. **Lock-Free Pushes**: Clients push by writing a unique bundle into `incoming/` along with an atomic generation claim. No client ever takes a global repository lock.
 3. **Deterministic Divergence Handling**: If two machines push concurrently without having fetched, both bundles safely land in `incoming/`. On reconcile, the earliest timestamped bundle updates the main branch tip; the second branch head appears as `refs/remotes/<remote>/<branch>-diverged-<client>-<hash>`, allowing clean Git-native merges with zero data loss.
-4. **Two-Tier Compaction**:
+4. **Two-Tier Compaction & Peer-Safe Manifests**:
    - **Minor Compaction**: Consolidates raw `incoming/` pushes into linear `deltas/` bundles and retires processed `incoming/` files.
-   - **Major Compaction**: Unpacks snapshots, deltas, and any pending `incoming/` pushes into a consolidated `base-<timestamp>-<hash>.bundle`, updates `manifest.json`, and retires superseded bundles.
+   - **Major Compaction**: Unpacks snapshots, deltas, and any pending `incoming/` pushes into a consolidated `base-<timestamp>-<hash>.bundle`, writes an immutable WORM manifest generation to `manifests/<seq>-<client>-<id>.json` (plus updates `manifest.json`), and retires superseded bundles.
+   - **Monotonic Manifest Selection**: `read_manifest()` selects the highest `(last_journal_seq, created_at, base_snapshot)` across `manifest.json` and `manifests/*.json` whose `base_snapshot` exists on disk, preventing concurrent peer compactions from regressing state or failing on lagged snapshots.
 5. **Graceful Sync-Lag & Partial-Arrival Handling**:
    - **Unjournaled Bundles**: Bundles in `incoming/` without a matching `journal/*.json` entry are ignored during `list` until their journal entry syncs.
    - **Out-of-Order / Lagged Bundles**: `fetch` unbundles in multi-pass dependency order and verifies all requested commits exist locally. If a bundle or prerequisite hasn't finished syncing yet, `fetch` aborts cleanly with a retryable sync-incomplete message without corrupting local refs; retrying once sync completes converges deterministically.

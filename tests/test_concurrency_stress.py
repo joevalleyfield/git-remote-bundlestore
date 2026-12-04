@@ -18,7 +18,7 @@ import pytest
 from bundlestore import compaction as compaction_mod
 from bundlestore.bundle import create_bundle as real_create_bundle
 from bundlestore.remote_helper import RemoteHelper
-from bundlestore.store import BundleStore, JournalEntry
+from bundlestore.store import BundleStore, CorruptStoreError, JournalEntry, Manifest, StoreError
 
 
 @pytest.fixture
@@ -220,10 +220,13 @@ def test_major_compaction_preserves_mid_flight_push(
     # must not unlink the newly created snapshot.
     class _FixedDatetime:
         @classmethod
-        def now(cls) -> object:
+        def now(cls, _tz: object = None) -> object:
             class _TS:
                 def timestamp(self) -> float:
                     return 1_700_000_000.0
+
+                def isoformat(self) -> str:
+                    return "2023-11-14T22:13:20+00:00"
 
             return _TS()
 
@@ -289,3 +292,154 @@ def test_remote_helper_fetch_malformed_and_missing_object(
     rc = helper.run()
     assert rc == 1
     assert "sync incomplete" in err_s.getvalue().lower()
+
+
+def test_parallel_multi_peer_major_compaction_converges(
+    tmp_path: Path, helper_env: dict[str, str]
+) -> None:
+    store_path = tmp_path / "cloud.bundlestore"
+    client_a = _init_repo(tmp_path / "client_a", "client_a", helper_env)
+    _git(["remote", "add", "cloud", f"bundlestore::{store_path}"], client_a, helper_env)
+
+    for idx in range(3):
+        (client_a / f"f{idx}.txt").write_text(f"v{idx}\n")
+        _git(["add", "."], client_a, helper_env)
+        _git(["commit", "-m", f"Commit {idx}"], client_a, helper_env)
+        _git(["push", "cloud", "main"], client_a, helper_env)
+
+    expected_tip = _git(["rev-parse", "HEAD"], client_a, helper_env)
+    barrier = threading.Barrier(2)
+
+    def _compact_peer(peer_id: str) -> str:
+        store = BundleStore.load_store(store_path)
+        barrier.wait(timeout=10)
+        try:
+            snap = compaction_mod.major_compaction(store, client_id=peer_id)
+            return f"ok:{snap.name}"
+        except compaction_mod.CompactionError as exc:
+            return f"err:{exc}"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_a = pool.submit(_compact_peer, "peer_a")
+        f_b = pool.submit(_compact_peer, "peer_b")
+        res_a = f_a.result()
+        res_b = f_b.result()
+
+    # At least one compaction succeeded; any loser failed cleanly with CompactionError
+    assert res_a.startswith("ok:") or res_b.startswith("ok:")
+
+    store = BundleStore.load_store(store_path)
+    manifest = store.read_manifest()
+    assert manifest.base_snapshot is not None
+    assert (store.snapshots_dir / manifest.base_snapshot).exists()
+    assert store.reconcile_refs()["refs/heads/main"] == expected_tip
+
+    # Fresh clone from the compacted store gets full history
+    fresh = tmp_path / "fresh"
+    _git(["clone", f"bundlestore::{store_path}", str(fresh)], tmp_path, helper_env)
+    assert _git(["rev-parse", "HEAD"], fresh, helper_env) == expected_tip
+
+
+def test_worm_manifest_monotonic_and_lagged_snapshot_fallback(tmp_path: Path) -> None:
+    store = BundleStore.init_store(tmp_path / "store")
+    # Missing manifests_dir returns empty list
+    store.manifests_dir.rmdir()
+    assert store.list_manifest_generations() == []
+
+    # Peer A compacts seq=2 with existing snapshot
+    (store.snapshots_dir / "base-2.bundle").write_bytes(b"# v2 git bundle\n")
+    m2 = Manifest(
+        store_id="s1",
+        created_at="2026-12-04T00:00:02+00:00",
+        default_branch="refs/heads/main",
+        schema_version=1,
+        base_snapshot="base-2.bundle",
+        refs={"refs/heads/main": "2222" * 10},
+        last_journal_seq=2,
+    )
+    store.write_manifest_generation(m2, client_id="peer_a")
+
+    # Peer B (stale) overwrites manifest.json with seq=1
+    (store.snapshots_dir / "base-1.bundle").write_bytes(b"# v2 git bundle\n")
+    m1 = Manifest(
+        store_id="s1",
+        created_at="2026-12-04T00:00:01+00:00",
+        default_branch="refs/heads/main",
+        schema_version=1,
+        base_snapshot="base-1.bundle",
+        refs={"refs/heads/main": "1111" * 10},
+        last_journal_seq=1,
+    )
+    store.write_manifest(m1)
+
+    # read_manifest() must NOT regress to seq=1
+    assert store.read_manifest().last_journal_seq == 2
+
+    # Peer C writes seq=3 manifest before base-3.bundle finishes syncing
+    m3 = Manifest(
+        store_id="s1",
+        created_at="2026-12-04T00:00:03+00:00",
+        default_branch="refs/heads/main",
+        schema_version=1,
+        base_snapshot="base-3.bundle",
+        refs={"refs/heads/main": "3333" * 10},
+        last_journal_seq=3,
+    )
+    store.write_manifest_generation(m3, client_id="peer_c")
+    assert store.read_manifest().last_journal_seq == 2
+
+    # Once base-3.bundle arrives, read_manifest() advances to seq=3
+    (store.snapshots_dir / "base-3.bundle").write_bytes(b"# v2 git bundle\n")
+    assert store.read_manifest().last_journal_seq == 3
+
+
+def test_worm_manifest_error_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = BundleStore.init_store(tmp_path / "store")
+
+    # OSError on write_manifest_generation
+    def _fail_replace(_src: object, _dst: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", _fail_replace)
+    with pytest.raises(StoreError, match="Failed to write manifest generation"):
+        store.write_manifest_generation(store.read_manifest())
+    monkeypatch.undo()
+
+    # Corrupt JSON in manifests/ raises CorruptStoreError
+    bad_file = store.manifests_dir / "000001-bad.json"
+    bad_file.write_text("{not json", encoding="utf-8")
+    with pytest.raises(CorruptStoreError):
+        store.list_manifest_generations()
+    bad_file.unlink()
+
+    # OSError reading manifest generation raises StoreError
+    unreadable = store.manifests_dir / "000001-unreadable.json"
+    unreadable.write_text("{}", encoding="utf-8")
+
+    def _fail_read_text(_self: Path, encoding: str = "utf-8") -> str:
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(Path, "read_text", _fail_read_text)
+    with pytest.raises(StoreError, match="Failed to read manifest generation"):
+        store.list_manifest_generations()
+    monkeypatch.undo()
+    unreadable.unlink()
+
+    # Corrupt bundle in incoming/ during compaction raises CompactionError
+    store.record_journal_entry(
+        JournalEntry(
+            seq=1,
+            entry_id="e1",
+            client_id="client_a",
+            timestamp="2026-12-04T00:00:01Z",
+            bundle_file="incoming/corrupt.bundle",
+            ref_name="refs/heads/main",
+            old_oid=None,
+            new_oid="aaaa" * 10,
+        )
+    )
+    store.write_incoming_bundle("corrupt.bundle", b"not a valid bundle")
+    with pytest.raises(
+        compaction_mod.CompactionError, match="Failed to unbundle during compaction"
+    ):
+        compaction_mod.major_compaction(store)
