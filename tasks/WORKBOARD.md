@@ -6,7 +6,7 @@
 ## 0. Focus Queue
 
 <!-- WORKBOARD:NOW:START -->
-- _No open tasks._
+- **[`261204-concurrent-compaction-worm-manifest`]** Manifest state is peer-safe under concurrent writes and cloud sync lag (e.g., append-only/WORM manifest generation records or monotonic mergeable mani...
 <!-- WORKBOARD:NOW:END -->
 
 ## 1. Relationship Tree
