@@ -154,6 +154,35 @@ class RemoteHelper:
         env.pop("GIT_WORK_TREE", None)
         return env
 
+    def _resolve_bundle_ref(self, src: str, local_tip: str) -> tuple[str, str | None]:
+        """Return (ref_for_bundle, temp_ref_to_cleanup).
+
+        ``git bundle create`` requires a ref name rather than a raw OID or
+        revision expression. When ``src`` does not name a ref (for example,
+        ``jj git push`` passes ``<oid>:refs/heads/main``), create a transient
+        ref pointing at ``local_tip`` for the duration of bundle creation.
+        """
+        sym_res = subprocess.run(
+            ["git", "-C", str(self.repo_path), "rev-parse", "--symbolic-full-name", src],
+            env=self._clean_env(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        sym_ref = sym_res.stdout.strip()
+        if sym_res.returncode == 0 and sym_ref:
+            return sym_ref, None
+
+        tmp_ref = f"refs/bundlestore-tmp/{uuid4().hex}"
+        subprocess.run(
+            ["git", "-C", str(self.repo_path), "update-ref", tmp_ref, local_tip],
+            env=self._clean_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return tmp_ref, tmp_ref
+
     def handle_push(self, initial_line: str) -> None:
         """
         Processes a batch of 'push <src>:<dst>' commands until a blank line.
@@ -249,13 +278,15 @@ class RemoteHelper:
             )
             bundle_target = store.incoming_dir / bundle_filename
 
+            tmp_ref: str | None = None
             try:
+                bundle_ref, tmp_ref = self._resolve_bundle_ref(src, local_tip)
                 if has_remote_tip and remote_tip:
                     # Thin incremental bundle against known remote tip
                     create_bundle(
                         self.repo_path,
                         bundle_target,
-                        [f"^{remote_tip}", src],
+                        [f"^{remote_tip}", bundle_ref],
                     )
                     prereqs = [remote_tip]
                 elif base_oid:
@@ -263,7 +294,7 @@ class RemoteHelper:
                     create_bundle(
                         self.repo_path,
                         bundle_target,
-                        [f"^{base_oid}", src],
+                        [f"^{base_oid}", bundle_ref],
                     )
                     prereqs = [base_oid]
                 else:
@@ -271,7 +302,7 @@ class RemoteHelper:
                     create_bundle(
                         self.repo_path,
                         bundle_target,
-                        [src],
+                        [bundle_ref],
                     )
                     prereqs = []
 
@@ -291,6 +322,14 @@ class RemoteHelper:
                 self.out_stream.write(f"ok {dst}\n")
             except Exception as exc:
                 self.out_stream.write(f"error {dst} {exc}\n")
+            finally:
+                if tmp_ref is not None:
+                    subprocess.run(
+                        ["git", "-C", str(self.repo_path), "update-ref", "-d", tmp_ref],
+                        env=self._clean_env(),
+                        capture_output=True,
+                        check=False,
+                    )
 
         self.out_stream.write("\n")
         self.out_stream.flush()

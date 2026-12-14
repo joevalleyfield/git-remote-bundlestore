@@ -339,3 +339,67 @@ def test_push_when_local_lacks_remote_tip_with_and_without_tracking_ref(tmp_path
     )
     helper2.run()
     assert "ok refs/heads/main\n" in out_s2.getvalue()
+
+
+def test_push_raw_commit_oid_root_and_incremental(tmp_path: Path) -> None:
+    """Raw-OID pushes (such as `jj git push` sending `+<oid>:refs/heads/main`) must succeed."""
+    repo = _init_repo(tmp_path / "repo")
+    store_dir = tmp_path / "store"
+
+    oid1 = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    # 1. Root push via raw commit OID
+    in_s1 = io.StringIO(f"push {oid1}:refs/heads/main\n\n")
+    out_s1 = io.StringIO()
+    RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s1, out_stream=out_s1
+    ).run()
+    assert "ok refs/heads/main\n" in out_s1.getvalue()
+
+    # 2. Incremental push via +<oid>:refs/heads/main (exact jj git push wire format)
+    (repo / "file2.txt").write_text("second commit")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "Commit 2"], check=True)
+    oid2 = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    in_s2 = io.StringIO(f"push +{oid2}:refs/heads/main\n\n")
+    out_s2 = io.StringIO()
+    RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_s2, out_stream=out_s2
+    ).run()
+    assert "ok refs/heads/main\n" in out_s2.getvalue()
+
+    # No transient refs left behind in local repo
+    all_refs = subprocess.run(
+        ["git", "-C", str(repo), "for-each-ref", "--format=%(refname)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert not any(r.startswith("refs/bundlestore-tmp/") for r in all_refs)
+
+    # Fresh repo can fetch the commit pushed via raw OID
+    dest_repo = tmp_path / "dest"
+    dest_repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(dest_repo)], check=True, capture_output=True)
+    in_f = io.StringIO(f"fetch {oid2} refs/heads/main\n\n")
+    out_f = io.StringIO()
+    RemoteHelper(
+        "origin", str(store_dir), repo_path=dest_repo / ".git", in_stream=in_f, out_stream=out_f
+    ).run()
+    assert out_f.getvalue() == "\n"
+    verify = subprocess.run(
+        ["git", "-C", str(dest_repo), "cat-file", "-e", oid2],
+        capture_output=True,
+    )
+    assert verify.returncode == 0
