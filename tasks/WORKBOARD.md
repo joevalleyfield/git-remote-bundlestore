@@ -1,12 +1,12 @@
 # bundlestore Workboard
 
 > **Status:** Active Development
-> **Last Sync:** 2026-12-04
+> **Last Sync:** 2026-12-14
 
 ## 0. Focus Queue
 
 <!-- WORKBOARD:NOW:START -->
-- **[`261204-replace-seq-with-timestamp-hash-ordering`]** Journal entries are ordered deterministically by `(timestamp, new_oid, entry_id)` (independent of local `seq` guesses). `Manifest` tracks `compacted_e...
+- _No open tasks._
 <!-- WORKBOARD:NOW:END -->
 
 ## 1. Relationship Tree
@@ -30,6 +30,7 @@
 ## 3. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- **[`261204-replace-seq-with-timestamp-hash-ordering`]** - `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 68 passed with 100.00% statement and br
 - **[`261204-disconnected-root-history-divergence`]** - `uv run pytest`: 53 passed with 100.00% statement and branch coverage (682 statements, 188 branches, 0 missing).
 - **[`261204-concurrent-push-race-and-stress`]** - `uv run pytest`: 56 passed with 100.00% statement and branch coverage (693 statements, 192 branches, 0 missing).
 - **[`261204-concurrent-compaction-worm-manifest`]** - `uv run pytest`: 63 passed with 100.00% statement and branch coverage (768 statements, 206 branches, 0 missing).
@@ -39,5 +40,4 @@
 - **[`260923-remote-helper-wire-protocol`]** - `uv run pytest`: 40 passed in 0.84s with 100.00% statement and branch coverage (534 statements, 140 branches, 0 missin
 - **[`260923-multi-client-bdd-scenarios`]** - `uv run pytest tests/test_bdd_sync.py -v`: 4/4 scenarios passed.
 - **[`260923-compaction-consolidation-engine`]** - `uv run pytest`: 51 passed in 3.70s with 100.00% statement and branch coverage (682 statements, 188 branches, 0 missin
-- **[`260923-bundle-emission-ingress`]** - `uv run pytest`: 26 passed in 0.53s with 100.00% statement and branch coverage (302 statements, 76 branches, 0 missing
 <!-- WORKBOARD:CLOSED:END -->

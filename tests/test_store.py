@@ -402,3 +402,133 @@ def test_incoming_bundles_and_listing(tmp_path: Path) -> None:
     # Non-existent dir list_bundles returns []
     uninitialized = BundleStore(tmp_path / "no-dir")
     assert uninitialized.list_bundles("snapshots") == []
+
+
+def test_list_journal_entries_orders_by_timestamp_oid_entry_id(tmp_path: Path) -> None:
+    store = BundleStore.init_store(tmp_path / "test.store")
+
+    # Intentionally give earlier timestamp a HIGHER seq to prove seq is ignored for ordering
+    entries_to_write = [
+        JournalEntry(
+            seq=1,
+            entry_id="e_late",
+            client_id="peerA",
+            timestamp="2026-12-04T00:00:02Z",
+            bundle_file="incoming/late.bundle",
+            ref_name="refs/heads/main",
+            new_oid="1111" * 10,
+        ),
+        JournalEntry(
+            seq=5,
+            entry_id="e_early_b",
+            client_id="peerB",
+            timestamp="2026-12-04T00:00:01Z",
+            bundle_file="incoming/early_b.bundle",
+            ref_name="refs/heads/main",
+            new_oid="bbbb" * 10,
+        ),
+        JournalEntry(
+            seq=4,
+            entry_id="e_early_a2",
+            client_id="peerC",
+            timestamp="2026-12-04T00:00:01Z",
+            bundle_file="incoming/early_a2.bundle",
+            ref_name="refs/heads/main",
+            new_oid="aaaa" * 10,
+        ),
+        JournalEntry(
+            seq=9,
+            entry_id="e_early_a1",
+            client_id="peerD",
+            timestamp="2026-12-04T00:00:01Z",
+            bundle_file="incoming/early_a1.bundle",
+            ref_name="refs/heads/main",
+            new_oid="aaaa" * 10,
+        ),
+    ]
+    for e in entries_to_write:
+        store.record_journal_entry(e)
+
+    ordered = store.list_journal_entries()
+    assert [e.entry_id for e in ordered] == [
+        "e_early_a1",
+        "e_early_a2",
+        "e_early_b",
+        "e_late",
+    ]
+
+
+def test_reconcile_refs_preserves_delayed_peer_low_seq_with_compacted_entry_ids(
+    tmp_path: Path,
+) -> None:
+    store = BundleStore.init_store(tmp_path / "test.store")
+    manifest = store.read_manifest()
+    manifest.refs = {"refs/heads/main": "2222" * 10}
+    manifest.last_journal_seq = 5
+    manifest.compacted_entry_ids = ["e1", "e2"]
+    store.write_manifest(manifest)
+
+    # Already-compacted entry is skipped
+    store.record_journal_entry(
+        JournalEntry(
+            seq=1,
+            entry_id="e1",
+            client_id="peerA",
+            timestamp="2026-12-04T00:00:01Z",
+            bundle_file="incoming/e1.bundle",
+            ref_name="refs/heads/main",
+            old_oid=None,
+            new_oid="1111" * 10,
+        )
+    )
+
+    # Delayed offline peer entry has seq=1 <= last_journal_seq=5,
+    # but is NOT in compacted_entry_ids so it must NOT be skipped
+    store.record_journal_entry(
+        JournalEntry(
+            seq=1,
+            entry_id="e_delayed",
+            client_id="peerB",
+            timestamp="2026-12-04T00:00:02Z",
+            bundle_file="incoming/e_delayed.bundle",
+            ref_name="refs/heads/main",
+            old_oid="1111" * 10,
+            new_oid="9999" * 10,
+        )
+    )
+
+    reconciled = store.reconcile_refs()
+    assert reconciled["refs/heads/main"] == "2222" * 10
+    diverged_ref = f"refs/heads/main-diverged-peerB-{('9999' * 10)[:8]}"
+    assert reconciled[diverged_ref] == "9999" * 10
+
+
+def test_manifest_compacted_entry_ids_roundtrip_and_selection(tmp_path: Path) -> None:
+    store = BundleStore.init_store(tmp_path / "test.store")
+    (store.snapshots_dir / "base-a.bundle").write_bytes(b"# v2 git bundle\n")
+    (store.snapshots_dir / "base-b.bundle").write_bytes(b"# v2 git bundle\n")
+
+    # Peer A has higher last_journal_seq (5) but only compacted 1 entry
+    m_a = Manifest(
+        store_id="s1",
+        created_at="2026-12-04T00:00:05+00:00",
+        base_snapshot="base-a.bundle",
+        refs={"refs/heads/main": "1111" * 10},
+        last_journal_seq=5,
+        compacted_entry_ids=["e1"],
+    )
+    # Peer B has lower last_journal_seq (2) but compacted 3 entries
+    m_b = Manifest(
+        store_id="s1",
+        created_at="2026-12-04T00:00:02+00:00",
+        base_snapshot="base-b.bundle",
+        refs={"refs/heads/main": "2222" * 10},
+        last_journal_seq=2,
+        compacted_entry_ids=["e1", "e2", "e3"],
+    )
+    store.write_manifest_generation(m_a, client_id="peerA")
+    store.write_manifest_generation(m_b, client_id="peerB")
+
+    selected = store.read_manifest()
+    assert selected.base_snapshot == "base-b.bundle"
+    assert selected.compacted_entry_ids == ["e1", "e2", "e3"]

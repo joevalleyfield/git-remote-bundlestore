@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from bundlestore.bundle import BundleError, create_bundle, read_bundle_header, unbundle
 from bundlestore.store import BundleStore, StoreError
@@ -45,12 +46,17 @@ def _unbundle_ordered(repo_path: Path, bundles: list[Path]) -> None:
         pending = next_pending
 
 
-def minor_compaction(store: BundleStore) -> Path | None:
+def minor_compaction(store: BundleStore, client_id: str | None = None) -> Path | None:
     """
-    Consolidates pending incoming bundles into a single delta bundle in 'deltas/'.
+    Consolidates pending incoming bundles into a peer-unique delta bundle in 'deltas/'.
     Safely removes processed incoming files upon success.
     Returns the path to the newly created delta bundle, or None if incoming is empty.
     """
+    resolved_client = (
+        (client_id or os.environ.get("BUNDLESTORE_CLIENT_ID") or "compactor")
+        .replace("/", "_")
+        .replace(" ", "_")
+    )
     incoming = store.list_bundles("incoming")
     if not incoming:
         return None
@@ -98,12 +104,10 @@ def minor_compaction(store: BundleStore) -> Path | None:
                     "cloud sync may be incomplete"
                 ) from exc
 
-        existing_deltas = store.list_bundles("deltas")
-        seq_num = len(existing_deltas) + 1
-        first_ref_oid = next(iter(reconciled_refs.values()))
-        delta_name = f"delta-{seq_num:04d}-{first_ref_oid[:8]}.bundle"
+        ts = int(datetime.now().timestamp())
+        delta_name = f"delta-{ts}-{resolved_client}-{uuid4().hex[:8]}.bundle"
         target_path = store.deltas_dir / delta_name
-        tmp_target = target_path.with_suffix(".tmp")
+        tmp_target = target_path.with_suffix(f".tmp.{os.getpid()}.{uuid4().hex[:8]}")
 
         prereq_args = [f"^{oid}" for oid in set(base_oids) if oid]
         ranges = [*prereq_args, *reconciled_refs.keys()]
@@ -180,7 +184,7 @@ def major_compaction(store: BundleStore, client_id: str | None = None) -> Path:
         first_ref_oid = next(iter(reconciled_refs.values()))
         new_base_name = f"base-{ts}-{first_ref_oid[:8]}.bundle"
         target_path = store.snapshots_dir / new_base_name
-        tmp_target = target_path.with_suffix(".tmp")
+        tmp_target = target_path.with_suffix(f".tmp.{os.getpid()}.{uuid4().hex[:8]}")
 
         try:
             create_bundle(tmp_repo, tmp_target, list(reconciled_refs.keys()))
@@ -194,6 +198,9 @@ def major_compaction(store: BundleStore, client_id: str | None = None) -> Path:
         manifest.base_snapshot = new_base_name
         manifest.refs = dict(reconciled_refs)
         manifest.last_journal_seq = latest_seq
+        manifest.compacted_entry_ids = sorted(
+            set(manifest.compacted_entry_ids) | {e.entry_id for e in journal_entries}
+        )
         store.write_manifest_generation(manifest, client_id=resolved_client)
         store.write_manifest(manifest)
 

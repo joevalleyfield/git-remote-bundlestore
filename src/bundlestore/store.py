@@ -43,6 +43,7 @@ class Manifest:
     base_snapshot: str | None = None
     refs: dict[str, str] = field(default_factory=dict)
     last_journal_seq: int = 0
+    compacted_entry_ids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -69,6 +70,7 @@ class Manifest:
             base_snapshot=data.get("base_snapshot"),
             refs=dict(data.get("refs", {})),
             last_journal_seq=int(data.get("last_journal_seq", 0)),
+            compacted_entry_ids=list(data.get("compacted_entry_ids", [])),
         )
 
     @classmethod
@@ -232,7 +234,12 @@ class BundleStore:
         pool = complete or candidates
         return max(
             pool,
-            key=lambda m: (m.last_journal_seq, m.created_at, m.base_snapshot or ""),
+            key=lambda m: (
+                len(m.compacted_entry_ids),
+                m.last_journal_seq,
+                m.created_at,
+                m.base_snapshot or "",
+            ),
         )
 
     def write_manifest_generation(self, manifest: Manifest, client_id: str = "compactor") -> Path:
@@ -304,16 +311,20 @@ class BundleStore:
             except OSError as exc:
                 raise StoreError(f"Failed to read journal file {file}: {exc}") from exc
 
-        entries.sort(key=lambda e: (e.seq, e.timestamp, e.entry_id))
+        entries.sort(key=lambda e: (e.timestamp, e.new_oid, e.entry_id))
         return entries
 
     def reconcile_refs(self) -> dict[str, str]:
         manifest = self.read_manifest()
         refs: dict[str, str] = dict(manifest.refs)
+        compacted_ids = set(manifest.compacted_entry_ids)
+        use_legacy_seq_watermark = not compacted_ids and manifest.last_journal_seq > 0
 
         journal_entries = self.list_journal_entries()
         for entry in journal_entries:
-            if entry.seq <= manifest.last_journal_seq:
+            if entry.entry_id in compacted_ids:
+                continue
+            if use_legacy_seq_watermark and entry.seq <= manifest.last_journal_seq:
                 continue
 
             current_tip = refs.get(entry.ref_name)

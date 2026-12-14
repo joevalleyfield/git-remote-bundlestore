@@ -49,15 +49,19 @@ Replace global `seq`-based journal ordering and `last_journal_seq` compaction wa
 - Add tests in `tests/test_store.py` and `tests/test_concurrency_stress.py`.
 
 ## Evidence
-- `uv run pytest` passes with 100% statement and branch coverage.
-- Delayed peer push with colliding/lower `seq` after `major_compaction()` is preserved and reconciled cleanly.
+- `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 68 passed with 100.00% statement and branch coverage (774 statements, 208 branches, 0 missing).
+- `uv run ruff check .`, `uv run ruff format --check .`, and `uv run mypy src tests` all pass with zero issues.
+- Added unit tests in `tests/test_store.py` (`test_list_journal_entries_orders_by_timestamp_oid_entry_id`, `test_reconcile_refs_preserves_delayed_peer_low_seq_with_compacted_entry_ids`, `test_manifest_compacted_entry_ids_roundtrip_and_selection`), updated `tests/test_compaction.py`, and added stress tests in `tests/test_concurrency_stress.py` (`test_delayed_peer_low_seq_push_preserved_after_major_compaction`, `test_concurrent_minor_compaction_peer_unique_deltas`).
 
 ## Decisions
+- Kept `last_journal_seq` on `Manifest` and fell back to `entry.seq <= manifest.last_journal_seq` only when `compacted_entry_ids` is empty and `last_journal_seq > 0`, preserving full backward compatibility with legacy manifests while ensuring modern manifests never drop a delayed peer's push due to a colliding or lower `seq`.
+- Updated `BundleStore.read_manifest()` selection key to `(len(m.compacted_entry_ids), m.last_journal_seq, m.created_at, m.base_snapshot or "")` so manifests folding more journal entries win monotonically even when local `seq` numbers differ.
+- Updated `BundleStore.list_journal_entries()` to sort by `(e.timestamp, e.new_oid, e.entry_id)` and `minor_compaction()` to emit peer-unique WORM delta filenames `delta-<ts>-<client>-<uuid8>.bundle` with unique `.tmp.<pid>.<uuid8>` staging paths.
 
 ## Open Fronts
 
 ## Next Actions
-- [ ] Update `README.md` with `(timestamp, new_oid, entry_id)` ordering and eventual-consistency semantics.
-- [ ] Add `compacted_entry_ids` to `Manifest` and update `reconcile_refs()` / `list_journal_entries()` in `store.py`.
-- [ ] Make `minor_compaction()` delta filenames peer-unique and record `compacted_entry_ids` in `major_compaction()`.
-- [ ] Add tests for delayed-peer `seq` collision after `major_compaction()` and concurrent `minor_compaction()`.
+- [x] Update `README.md` with `(timestamp, new_oid, entry_id)` ordering and eventual-consistency semantics.
+- [x] Add `compacted_entry_ids` to `Manifest` and update `reconcile_refs()` / `list_journal_entries()` in `store.py`.
+- [x] Make `minor_compaction()` delta filenames peer-unique and record `compacted_entry_ids` in `major_compaction()`.
+- [x] Add tests for delayed-peer `seq` collision after `major_compaction()` and concurrent `minor_compaction()`.

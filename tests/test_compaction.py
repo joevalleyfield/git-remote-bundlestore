@@ -56,10 +56,13 @@ def test_minor_and_major_compaction_workflow(tmp_path: Path) -> None:
     store = BundleStore.load_store(store_dir)
     assert len(store.list_bundles("incoming")) == 1
 
-    # 1. Run minor compaction (incoming -> delta)
-    delta1 = minor_compaction(store)
+    # 1. Run minor compaction (incoming -> peer-unique delta)
+    delta1 = minor_compaction(store, client_id="host/a")
     assert delta1 is not None
     assert delta1.exists()
+    assert delta1.name.startswith("delta-")
+    assert "-host_a-" in delta1.name
+    assert delta1.name.endswith(".bundle")
     assert len(store.list_bundles("deltas")) == 1
     assert len(store.list_bundles("incoming")) == 0
 
@@ -91,11 +94,12 @@ def test_minor_and_major_compaction_workflow(tmp_path: Path) -> None:
     assert len(store.list_bundles("deltas")) == 0
     assert len(store.list_bundles("incoming")) == 0
 
-    # Verify manifest updated
+    # Verify manifest updated with compacted_entry_ids
     manifest = store.read_manifest()
     assert manifest.base_snapshot == base_snapshot.name
     assert "refs/heads/main" in manifest.refs
     assert manifest.last_journal_seq > 0
+    assert set(manifest.compacted_entry_ids) == {e.entry_id for e in store.list_journal_entries()}
 
     # Push commit 3 to test minor compaction with existing base snapshot
     (repo / "file3.txt").write_text("v3\n")

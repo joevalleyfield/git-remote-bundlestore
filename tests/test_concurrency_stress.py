@@ -443,3 +443,109 @@ def test_worm_manifest_error_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         compaction_mod.CompactionError, match="Failed to unbundle during compaction"
     ):
         compaction_mod.major_compaction(store)
+
+
+def test_delayed_peer_low_seq_push_preserved_after_major_compaction(
+    tmp_path: Path, helper_env: dict[str, str]
+) -> None:
+    store_path = tmp_path / "cloud.bundlestore"
+
+    # Peer A pushes commit 1 (seq=1)
+    peer_a = _init_repo(tmp_path / "peer_a", "peer_a", helper_env)
+    (peer_a / "base.txt").write_text("v1\n")
+    _git(["add", "."], peer_a, helper_env)
+    _git(["commit", "-m", "Commit 1"], peer_a, helper_env)
+    _git(["remote", "add", "cloud", f"bundlestore::{store_path}"], peer_a, helper_env)
+    env_a = {**helper_env, "BUNDLESTORE_CLIENT_ID": "peer_a"}
+    _git(["push", "cloud", "main"], peer_a, env_a)
+
+    # Peer B clones commit 1 before going offline
+    peer_b = tmp_path / "peer_b"
+    env_b = {**helper_env, "BUNDLESTORE_CLIENT_ID": "peer_b"}
+    _git(["clone", f"bundlestore::{store_path}", str(peer_b)], tmp_path, env_b)
+    _git(["config", "user.name", "peer_b"], peer_b, env_b)
+    _git(["config", "user.email", "peer_b@example.com"], peer_b, env_b)
+
+    # Snapshot an offline copy of the store for Peer B to push against while disconnected
+    offline_store = tmp_path / "offline.bundlestore"
+    subprocess.run(["cp", "-R", str(store_path), str(offline_store)], check=True)
+    _git(["remote", "set-url", "origin", f"bundlestore::{offline_store}"], peer_b, env_b)
+
+    # Peer B commits and pushes offline (claims colliding seq=2)
+    (peer_b / "offline.txt").write_text("from peer b\n")
+    _git(["add", "."], peer_b, env_b)
+    _git(["commit", "-m", "Peer B offline commit"], peer_b, env_b)
+    peer_b_tip = _git(["rev-parse", "HEAD"], peer_b, env_b)
+    _git(["push", "origin", "main"], peer_b, env_b)
+
+    # Meanwhile Peer A pushes commit 2 (seq=2) and runs major_compaction()
+    (peer_a / "a2.txt").write_text("from peer a\n")
+    _git(["add", "."], peer_a, env_a)
+    _git(["commit", "-m", "Peer A commit 2"], peer_a, env_a)
+    peer_a_tip = _git(["rev-parse", "HEAD"], peer_a, env_a)
+    _git(["push", "cloud", "main"], peer_a, env_a)
+
+    store = BundleStore.load_store(store_path)
+    compaction_mod.major_compaction(store, client_id="peer_a")
+    manifest = store.read_manifest()
+    assert manifest.last_journal_seq == 2
+    assert len(manifest.compacted_entry_ids) == 2
+
+    # Now Peer B's delayed incoming bundle and seq=2 journal entry finish syncing into cloud store
+    offline = BundleStore.load_store(offline_store)
+    for b in offline.list_bundles("incoming"):
+        if not (store.incoming_dir / b.name).exists():
+            (store.incoming_dir / b.name).write_bytes(b.read_bytes())
+    for jf in offline.journal_dir.glob("*.json"):
+        if not (store.journal_dir / jf.name).exists():
+            (store.journal_dir / jf.name).write_bytes(jf.read_bytes())
+
+    # Delayed peer push MUST NOT be dropped despite seq=2 <= last_journal_seq=2
+    reconciled = store.reconcile_refs()
+    assert reconciled["refs/heads/main"] == peer_a_tip
+    diverged_ref = f"refs/heads/main-diverged-peer_b-{peer_b_tip[:8]}"
+    assert reconciled.get(diverged_ref) == peer_b_tip
+
+    # Fresh clone fetches both main and the delayed diverged ref with full objects
+    fresh = tmp_path / "fresh"
+    _git(["clone", f"bundlestore::{store_path}", str(fresh)], tmp_path, helper_env)
+    assert _git(["rev-parse", "HEAD"], fresh, helper_env) == peer_a_tip
+    remote_diverged = f"refs/remotes/origin/main-diverged-peer_b-{peer_b_tip[:8]}"
+    assert _git(["rev-parse", remote_diverged], fresh, helper_env) == peer_b_tip
+
+
+def test_concurrent_minor_compaction_peer_unique_deltas(
+    tmp_path: Path, helper_env: dict[str, str]
+) -> None:
+    store_path = tmp_path / "cloud.bundlestore"
+    repo = _init_repo(tmp_path / "repo", "dev", helper_env)
+    _git(["remote", "add", "cloud", f"bundlestore::{store_path}"], repo, helper_env)
+
+    (repo / "f1.txt").write_text("1\n")
+    _git(["add", "."], repo, helper_env)
+    _git(["commit", "-m", "c1"], repo, helper_env)
+    _git(["push", "cloud", "main"], repo, helper_env)
+
+    store = BundleStore.load_store(store_path)
+    delta_a = compaction_mod.minor_compaction(store, client_id="peer_a")
+    assert delta_a is not None
+
+    (repo / "f2.txt").write_text("2\n")
+    _git(["add", "."], repo, helper_env)
+    _git(["commit", "-m", "c2"], repo, helper_env)
+    tip = _git(["rev-parse", "HEAD"], repo, helper_env)
+    _git(["push", "cloud", "main"], repo, helper_env)
+
+    delta_b = compaction_mod.minor_compaction(store, client_id="peer_b")
+    assert delta_b is not None
+
+    # Both deltas have peer-unique WORM filenames and coexist without collision
+    assert delta_a.name != delta_b.name
+    assert "-peer_a-" in delta_a.name
+    assert "-peer_b-" in delta_b.name
+    assert len(store.list_bundles("deltas")) == 2
+
+    # Fresh clone recovers full history across both peer-unique deltas
+    fresh = tmp_path / "fresh"
+    _git(["clone", f"bundlestore::{store_path}", str(fresh)], tmp_path, helper_env)
+    assert _git(["rev-parse", "HEAD"], fresh, helper_env) == tip
