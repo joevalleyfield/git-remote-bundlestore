@@ -195,6 +195,7 @@ class BundleStore:
         self.snapshots_dir = self.root / "snapshots"
         self.deltas_dir = self.root / "deltas"
         self.incoming_dir = self.root / "incoming"
+        self.drop_dir = self.root / "drop"
 
     @classmethod
     def init_store(
@@ -220,6 +221,7 @@ class BundleStore:
         store.snapshots_dir.mkdir(parents=True, exist_ok=True)
         store.deltas_dir.mkdir(parents=True, exist_ok=True)
         store.incoming_dir.mkdir(parents=True, exist_ok=True)
+        store.drop_dir.mkdir(parents=True, exist_ok=True)
 
         now_iso = datetime.now(timezone.utc).isoformat()
         initial_manifest = Manifest(
@@ -254,6 +256,7 @@ class BundleStore:
         store.snapshots_dir.mkdir(parents=True, exist_ok=True)
         store.deltas_dir.mkdir(parents=True, exist_ok=True)
         store.incoming_dir.mkdir(parents=True, exist_ok=True)
+        store.drop_dir.mkdir(parents=True, exist_ok=True)
 
         # Validate that manifest parses cleanly
         store.read_manifest()
@@ -462,11 +465,14 @@ class BundleStore:
             raise StoreError(f"Failed to write incoming bundle {dest}: {exc}") from exc
         return dest
 
-    def list_bundles(self, category: Literal["snapshots", "deltas", "incoming"]) -> list[Path]:
+    def list_bundles(
+        self, category: Literal["snapshots", "deltas", "incoming", "drop"]
+    ) -> list[Path]:
         target_dir = {
             "snapshots": self.snapshots_dir,
             "deltas": self.deltas_dir,
             "incoming": self.incoming_dir,
+            "drop": self.drop_dir,
         }[category]
         if not target_dir.exists():
             return []

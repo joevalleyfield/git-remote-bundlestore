@@ -33,9 +33,11 @@ Instead of mutating refs and writing loose objects in place, `git-remote-bundles
 ├── deltas/                    <- Minor compaction: peer-unique WORM increments
 │   ├── delta-1727045200-macbook-c3d4e5f6.bundle
 │   └── delta-1727045300-workstation-a1b2c3d4.bundle
-└── incoming/                  <- Lock-free inbox for client pushes
-    ├── macbook-1727045000-d8329f.bundle
-    └── workstation-1727045120-f47a1b.bundle
+├── incoming/                  <- Lock-free inbox for client pushes
+│   ├── macbook-1727045000-d8329f.bundle
+│   └── workstation-1727045120-f47a1b.bundle
+└── drop/                      <- No-software dropbox for raw `git bundle create` files
+    └── manual-fix.bundle
 ```
 
 ### Storage Invariants
@@ -101,7 +103,15 @@ bundlestore upgrade --enable worm-gc /Users/tim/Dropbox/GitStores/myproject.bund
 
 # Reclaim superseded bundles, journal entries, and manifests older than the grace window
 bundlestore gc --older-than 24h /Users/tim/Dropbox/GitStores/myproject.bundlestore
+
+# Adopt raw `git bundle create` files dropped into drop/ by no-software machines
+bundlestore ingest /Users/tim/Dropbox/GitStores/myproject.bundlestore
 ```
+
+### No-Software Mode (Plain `git` + Cloud Folder)
+On a machine without `git-remote-bundlestore` installed:
+- **Read / clone**: Run `git clone <store>/snapshots/base-*.bundle myrepo` to clone the latest consolidated snapshot directly, and inspect `manifest.json` (or `git bundle unbundle` newer files in `deltas/` and `incoming/`) to reach the exact tip.
+- **Push**: Run `git bundle create <store>/drop/my-fix.bundle origin/main..main` and let the cloud folder sync. The next time a `bundlestore`-equipped machine runs `bundlestore ingest <store>`, the bundle is validated, promoted idempotently into `incoming/` + `journal/`, and reconciled through the same divergence-safe path without weakening sync-lag safety on `incoming/`.
 
 ### Compaction & Lifecycle Guide
 - **When compaction runs automatically (`auto-compact`)**: After a successful `push`, `git-remote-bundlestore` runs best-effort, non-fatal compaction when active `incoming/` reaches `10` bundles (`BUNDLESTORE_MINOR_THRESHOLD`, running minor compaction) or active `deltas/` reaches `5` bundles (`BUNDLESTORE_MAJOR_THRESHOLD`, running major compaction), subject to a `60s` cooldown (`BUNDLESTORE_COMPACT_COOLDOWN`) to avoid multi-peer storms. Set `BUNDLESTORE_AUTO_COMPACT=0` to disable auto-compaction. If compaction encounters transient sync lag, the push still succeeds and logs a non-fatal notice to `stderr`.

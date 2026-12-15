@@ -52,15 +52,19 @@ Enable interacting with a bundlestore using only plain `git` and a file browserâ
 - Add unit, CLI, and plain-`git` interoperability tests with 100% coverage.
 
 ## Evidence
-- `uv run pytest` passes with 100% statement and branch coverage.
-- End-to-end test proves a plain `git` user (without `git-remote-bundlestore`) can clone `snapshots/base-*.bundle`, commit, drop a `git bundle create` file into `drop/`, and have a `bundlestore` peer ingest and reconcile it cleanly.
+- `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 77 passed with 100.00% statement and branch coverage (1056 statements, 296 branches, 0 missing).
+- `uv run ruff check .`, `uv run ruff format --check .`, and `uv run mypy src tests` all pass with zero issues.
+- Added `test_no_software_drop_in_mode_and_ingest` in `tests/test_compaction.py` verifying direct `git clone` of `snapshots/base-*.bundle`, plain `git bundle create <store>/drop/manual-fix.bundle origin/main..main`, `bundlestore ingest`, idempotent re-ingestion, and skipping corrupt/reference-less bundles.
 
 ## Decisions
+- Added `HEAD` (pointing to `manifest.default_branch` or the first active ref) to `major_compaction()` base snapshot bundles so plain `git clone snapshots/base-*.bundle` immediately checks out the branch cleanly.
+- Used content-addressed filenames (`drop-<sha256[:12]>.bundle`) and deterministic `entry_id`s in `ingest_drop_bundles()` so concurrent or repeated ingestion across peers is idempotent and WORM-safe.
+- Inferred `old_oid` from single-prerequisite bundles so normal incremental `origin/main..main` drops fast-forward cleanly while mismatched bases diverge safely.
 
 ## Open Fronts
 
 ## Next Actions
-- [ ] Document the `drop/` no-software workflow and idempotent ingestion contract in `README.md`.
-- [ ] Implement `drop/` directory handling and content-addressed `ingest_drop_bundles()` in `store.py` (or `ingest.py`).
-- [ ] Add `bundlestore ingest <store>` to `cli.py`.
-- [ ] Add unit, CLI, and plain-`git` round-trip tests with 100% coverage.
+- [x] Document the `drop/` no-software workflow and idempotent ingestion contract in `README.md`.
+- [x] Implement `drop/` directory handling and content-addressed `ingest_drop_bundles()` in `store.py` (or `ingest.py`).
+- [x] Add `bundlestore ingest <store>` to `cli.py`.
+- [x] Add unit, CLI, and plain-`git` round-trip tests with 100% coverage.

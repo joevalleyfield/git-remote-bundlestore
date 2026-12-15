@@ -155,6 +155,23 @@ def cmd_gc(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_ingest(args: argparse.Namespace) -> int:
+    from bundlestore.compaction import ingest_drop_bundles
+
+    target = Path(args.path)
+    try:
+        store = BundleStore.load_store(target)
+        report = ingest_drop_bundles(store)
+        print(
+            f"Ingest completed: adopted {len(report.ingested)} bundle(s), "
+            f"skipped {len(report.skipped)}"
+        )
+        return 0
+    except StoreError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """
     Entry point for general bundlestore CLI.
@@ -210,6 +227,12 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run", action="store_true", help="Report eligible files without deleting them"
     )
     gc_p.set_defaults(func=cmd_gc)
+
+    ingest_p = subparsers.add_parser(
+        "ingest", help="Adopt raw git bundles dropped into drop/ into incoming/ and journal/"
+    )
+    ingest_p.add_argument("path", help="Path to store directory")
+    ingest_p.set_defaults(func=cmd_ingest)
 
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
     return args.func(args)  # type: ignore[no-any-return]

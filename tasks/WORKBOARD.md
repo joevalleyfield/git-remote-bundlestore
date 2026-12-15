@@ -6,7 +6,7 @@
 ## 0. Focus Queue
 
 <!-- WORKBOARD:NOW:START -->
-- **[`261214-no-software-drop-in-bundle-mode`]** A dedicated `drop/` directory in the store layout accepts raw `.bundle` files created with plain `git bundle create` (no `journal/*.json` required fro...
+- _No open tasks._
 <!-- WORKBOARD:NOW:END -->
 
 ## 1. Relationship Tree
@@ -18,7 +18,7 @@
 
 <!-- WORKBOARD:RELATIONSHIP_TREE:START -->
 - Warning: root `261214-store-capability-negotiation-and-upgrade` not rendered (closed task).
-- `261214-no-software-drop-in-bundle-mode`: A dedicated `drop/` directory in the store layout accepts raw `.bundle` files created with plain `git bundle create` (no `journal/*.json` required fro... (related `261214-store-capability-negotiation-and-upgrade`, `261214-worm-compaction-and-grace-period-gc`, `261214-incremental-deltas-and-auto-compact`)
+- Warning: root `261214-no-software-drop-in-bundle-mode` not rendered (closed task).
 <!-- WORKBOARD:RELATIONSHIP_TREE:END -->
 
 ## 2. Inbox
@@ -32,6 +32,7 @@
 <!-- WORKBOARD:CLOSED:START -->
 - **[`261214-worm-compaction-and-grace-period-gc`]** - `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 74 passed with 100.00% statement and br
 - **[`261214-store-capability-negotiation-and-upgrade`]** - `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 73 passed with 100.00% statement and br
+- **[`261214-no-software-drop-in-bundle-mode`]** - `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 77 passed with 100.00% statement and br
 - **[`261214-incremental-deltas-and-auto-compact`]** - `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 76 passed with 100.00% statement and br
 - **[`261204-replace-seq-with-timestamp-hash-ordering`]** - `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 68 passed with 100.00% statement and br
 - **[`261204-disconnected-root-history-divergence`]** - `uv run pytest`: 53 passed with 100.00% statement and branch coverage (682 statements, 188 branches, 0 missing).
@@ -39,5 +40,4 @@
 - **[`261204-concurrent-compaction-worm-manifest`]** - `uv run pytest`: 63 passed with 100.00% statement and branch coverage (768 statements, 206 branches, 0 missing).
 - **[`261204-cloud-sync-lag-partial-order`]** - `uv run pytest`: 60 passed with 100.00% statement and branch coverage (718 statements, 202 branches, 0 missing).
 - **[`260923-storage-schema-journal`]** - `uv run pytest`: 17 passed in 0.38s with 100.00% statement and branch coverage (205 statements, 42 branches, 0 missing
-- **[`260923-scaffold-project-disciplines`]** - `uvt run pytest`: 1 passed in 0.02s with 100.00% statement and branch coverage (`--cov-fail-under=100`).
 <!-- WORKBOARD:CLOSED:END -->

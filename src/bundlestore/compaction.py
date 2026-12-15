@@ -4,6 +4,7 @@ Minor and major compaction consolidation engine for bundlestore.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -249,6 +250,19 @@ def major_compaction(store: BundleStore, client_id: str | None = None) -> Path:
                     "cloud sync may be incomplete"
                 ) from exc
 
+        head_ref = (
+            manifest.default_branch
+            if manifest.default_branch in reconciled_refs
+            else next(iter(reconciled_refs))
+        )
+        subprocess.run(
+            ["git", "-C", str(tmp_repo), "symbolic-ref", "HEAD", head_ref],
+            check=True,
+            capture_output=True,
+            env=_clean_env(),
+        )
+        bundle_refs = [*reconciled_refs.keys(), "HEAD"]
+
         ts = int(datetime.now().timestamp())
         first_ref_oid = next(iter(reconciled_refs.values()))
         new_base_name = f"base-{ts}-{first_ref_oid[:8]}.bundle"
@@ -256,7 +270,7 @@ def major_compaction(store: BundleStore, client_id: str | None = None) -> Path:
         tmp_target = target_path.with_suffix(f".tmp.{os.getpid()}.{uuid4().hex[:8]}")
 
         try:
-            create_bundle(tmp_repo, tmp_target, list(reconciled_refs.keys()))
+            create_bundle(tmp_repo, tmp_target, bundle_refs)
             os.replace(tmp_target, target_path)
         except Exception as exc:
             tmp_target.unlink(missing_ok=True)
@@ -397,3 +411,66 @@ def auto_compact(
     if len(store.list_active_bundles("deltas")) >= major_threshold:
         result = major_compaction(store, client_id=client_id)
     return result
+
+
+@dataclass
+class IngestReport:
+    """Summary of raw bundles adopted from drop/ by ingest_drop_bundles()."""
+
+    ingested: list[Path] = field(default_factory=list)
+    skipped: list[Path] = field(default_factory=list)
+
+
+def ingest_drop_bundles(store: BundleStore) -> IngestReport:
+    """
+    Validate and idempotently adopt raw `git bundle create` files from `drop/`
+    into WORM `incoming/` + `journal/` records. Partially synced or invalid
+    bundles are left untouched in `drop/` and listed in `report.skipped`.
+    """
+    store.require_write_capabilities()
+    report = IngestReport()
+    existing_ids = {e.entry_id for e in store.list_journal_entries()}
+
+    for drop_path in store.list_bundles("drop"):
+        try:
+            header = read_bundle_header(drop_path)
+        except BundleError:
+            report.skipped.append(drop_path)
+            continue
+
+        if not header.references:
+            report.skipped.append(drop_path)
+            continue
+
+        raw_bytes = drop_path.read_bytes()
+        digest = hashlib.sha256(raw_bytes).hexdigest()[:12]
+        incoming_name = f"drop-{digest}.bundle"
+        if not (store.incoming_dir / incoming_name).exists():
+            store.write_incoming_bundle(incoming_name, raw_bytes)
+
+        ts_iso = datetime.fromtimestamp(drop_path.stat().st_mtime, tz=timezone.utc).isoformat()
+        old_oid = header.prerequisites[0] if len(header.prerequisites) == 1 else None
+
+        for ref_name, new_oid in sorted(header.references.items()):
+            entry_id = hashlib.sha256(f"{digest}:{ref_name}:{new_oid}".encode()).hexdigest()[:32]
+            if entry_id in existing_ids:
+                continue
+            entry = JournalEntry(
+                seq=store.next_journal_seq(),
+                entry_id=entry_id,
+                client_id="drop",
+                timestamp=ts_iso,
+                bundle_file=f"incoming/{incoming_name}",
+                ref_name=ref_name,
+                old_oid=old_oid,
+                new_oid=new_oid,
+                prerequisites=list(header.prerequisites),
+                client_version=__version__,
+            )
+            store.record_journal_entry(entry)
+            existing_ids.add(entry_id)
+
+        drop_path.unlink(missing_ok=True)
+        report.ingested.append(drop_path)
+
+    return report

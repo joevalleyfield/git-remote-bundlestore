@@ -497,3 +497,78 @@ def test_auto_compact_thresholds_cooldown_and_nonfatal_push(
         ).run()
     assert "ok refs/heads/main\n" in out_s.getvalue()
     assert "auto-compact skipped" in err_s.getvalue()
+
+
+def test_no_software_drop_in_mode_and_ingest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _init_repo_with_commits(tmp_path / "repo")
+    store_dir = tmp_path / "store"
+
+    # Seed store and create a base snapshot
+    RemoteHelper(
+        "origin",
+        str(store_dir),
+        repo_path=repo / ".git",
+        in_stream=io.StringIO("push refs/heads/main:refs/heads/main\n\n"),
+        out_stream=io.StringIO(),
+    ).run()
+    store = BundleStore.load_store(store_dir)
+    snap = major_compaction(store, client_id="peer_a")
+
+    # No-software user clones directly from snapshots/base-*.bundle using plain git
+    plain_clone = tmp_path / "plain_clone"
+    subprocess.run(["git", "clone", str(snap), str(plain_clone)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(plain_clone), "config", "user.name", "Plain"], check=True)
+    subprocess.run(
+        ["git", "-C", str(plain_clone), "config", "user.email", "plain@example.com"], check=True
+    )
+    (plain_clone / "offline.txt").write_text("dropped without software\n")
+    subprocess.run(["git", "-C", str(plain_clone), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(plain_clone), "commit", "-m", "Drop commit"], check=True)
+    drop_tip = subprocess.run(
+        ["git", "-C", str(plain_clone), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    # Plain git user drops an incremental bundle into drop/
+    drop_file = store.drop_dir / "manual-fix.bundle"
+    subprocess.run(
+        ["git", "-C", str(plain_clone), "bundle", "create", str(drop_file), "origin/main..main"],
+        check=True,
+        capture_output=True,
+    )
+    drop_bytes = drop_file.read_bytes()
+
+    # Also place a corrupt bundle and a reference-less bundle in drop/ -> both skipped cleanly
+    corrupt_drop = store.drop_dir / "partial.bundle"
+    corrupt_drop.write_bytes(b"not a valid bundle")
+    empty_refs_drop = store.drop_dir / "norefs.bundle"
+    empty_refs_drop.write_bytes(b"# v2 git bundle\n\nPACK")
+
+    # Run CLI ingest
+    ret = main(["ingest", str(store_dir)])
+    assert ret == 0
+    out = capsys.readouterr().out
+    assert "adopted 1 bundle(s), skipped 2" in out
+    assert not drop_file.exists()
+    assert corrupt_drop.exists()
+    assert empty_refs_drop.exists()
+
+    # Reconciled refs fast-forwarded main to drop_tip!
+    assert store.reconcile_refs()["refs/heads/main"] == drop_tip
+
+    # Re-dropping the exact same bundle bytes is idempotent (no duplicate journal entries)
+    corrupt_drop.unlink()
+    empty_refs_drop.unlink()
+    (store.drop_dir / "duplicate.bundle").write_bytes(drop_bytes)
+    journal_count_before = len(store.list_journal_entries())
+    assert main(["ingest", str(store_dir)]) == 0
+    capsys.readouterr()
+    assert len(store.list_journal_entries()) == journal_count_before
+
+    # CLI ingest error on missing store
+    assert main(["ingest", str(tmp_path / "nonexistent")]) == 1
+    assert "Error:" in capsys.readouterr().err
