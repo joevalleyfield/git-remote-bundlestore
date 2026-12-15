@@ -26,6 +26,15 @@ def test_main_remote_helper_execution(tmp_path: Path) -> None:
         assert "*push\n" in out_s.getvalue()
 
 
+def test_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    from bundlestore import __version__
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--version"])
+    assert exc_info.value.code == 0
+    assert f"bundlestore {__version__}" in capsys.readouterr().out
+
+
 def test_cli_init_and_failure(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     store_dir = tmp_path / "store"
     # Success

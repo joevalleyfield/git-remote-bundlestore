@@ -8,6 +8,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from bundlestore import __version__
 from bundlestore.remote_helper import RemoteHelper
 from bundlestore.store import BundleStore, StoreError
 
@@ -107,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     Entry point for general bundlestore CLI.
     """
     parser = argparse.ArgumentParser(prog="bundlestore", description="Git BundleStore CLI utility")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
 
     init_p = subparsers.add_parser("init", help="Initialize a new bundlestore directory")
