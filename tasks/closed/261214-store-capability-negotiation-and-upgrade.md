@@ -54,15 +54,19 @@ Replace the monolithic `schema_version == 1` check with operation-scoped capabil
 - Add unit and CLI tests maintaining 100% statement and branch coverage.
 
 ## Evidence
-- `uv run pytest` passes with 100% statement and branch coverage.
-- Tests verify: v1 store compatibility, v2 capability gating (read-only allowed when only writer feature is unknown; actionable error on missing reader/writer feature), `client_version` reporting in `status`, and explicit `bundlestore upgrade`.
+- `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 73 passed with 100.00% statement and branch coverage (850 statements, 218 branches, 0 missing).
+- `uv run ruff check .`, `uv run ruff format --check .`, and `uv run mypy src tests` all pass with zero issues.
+- Added mixed-version capability and upgrade tests in `tests/test_store.py`, `tests/test_cli.py`, and `tests/test_remote_helper.py`.
 
 ## Decisions
+- Selected two capability buckets (`required_reader_features` and `required_writer_features`) on `Manifest` with `schema_version = 2` as default for new stores while retaining full `schema_version = 1` read/write compatibility until explicit `bundlestore upgrade`.
+- Included `m.schema_version` as the primary key in `read_manifest()` selection so upgraded stores never regress to an older v1 manifest.
+- Added `client_version` to both `Manifest` and `JournalEntry` and surfaced observed versions, schema version, and feature lists in `bundlestore status`.
 
 ## Open Fronts
 
 ## Next Actions
-- [ ] Decide between 2 capability buckets (`reader`/`writer`) vs. 3 (`reader`/`push`/`compact`) and document the contract in `README.md`.
-- [ ] Implement `schema_version = 2`, capability checks, and `client_version` in `store.py`.
-- [ ] Add `bundlestore upgrade` and version/feature display in `cli.py`.
-- [ ] Add mixed-version unit and CLI tests with 100% coverage.
+- [x] Decide between 2 capability buckets (`reader`/`writer`) vs. 3 (`reader`/`push`/`compact`) and document the contract in `README.md`.
+- [x] Implement `schema_version = 2`, capability checks, and `client_version` in `store.py`.
+- [x] Add `bundlestore upgrade` and version/feature display in `cli.py`.
+- [x] Add mixed-version unit and CLI tests with 100% coverage.

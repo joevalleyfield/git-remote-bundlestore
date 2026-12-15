@@ -96,3 +96,21 @@ def test_cli_status_and_refs(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     ret_refs_fail = main(["refs", str(tmp_path / "missing")])
     assert ret_refs_fail == 1
     assert "Error:" in capsys.readouterr().err
+
+
+def test_cli_upgrade_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from bundlestore.store import BundleStore
+
+    store_dir = tmp_path / "v1_store"
+    BundleStore.init_store(store_dir, schema_version=1)
+
+    ret = main(["upgrade", str(store_dir)])
+    assert ret == 0
+    out = capsys.readouterr().out
+    assert "Upgraded bundlestore" in out
+    assert "schema v2" in out
+
+    # Upgrade failure on missing store
+    ret_fail = main(["upgrade", str(tmp_path / "missing")])
+    assert ret_fail == 1
+    assert "Error:" in capsys.readouterr().err

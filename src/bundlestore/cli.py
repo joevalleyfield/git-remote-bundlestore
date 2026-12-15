@@ -49,8 +49,16 @@ def cmd_status(args: argparse.Namespace) -> int:
         deltas = store.list_bundles("deltas")
         snapshots = store.list_bundles("snapshots")
 
+        client_versions = sorted(
+            {
+                v
+                for v in [manifest.client_version, *(e.client_version for e in journal_entries)]
+                if v
+            }
+        )
         print(f"BundleStore: {store.root}")
         print(f"Store ID:    {manifest.store_id}")
+        print(f"Schema:      v{manifest.schema_version}")
         print(f"Created At:  {manifest.created_at}")
         print(f"Branch:      {manifest.default_branch}")
         print(f"Snapshot:    {manifest.base_snapshot or 'None'}")
@@ -60,6 +68,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"Incoming:    {len(incoming)} bundles")
         print(f"Deltas:      {len(deltas)} bundles")
         print(f"Snapshots:   {len(snapshots)} bundles")
+        print(
+            "Features:    "
+            f"reader={manifest.required_reader_features or 'none'}, "
+            f"writer={manifest.required_writer_features or 'none'}"
+        )
+        print(f"Clients:     {', '.join(client_versions) if client_versions else 'unknown'}")
         return 0
     except StoreError as exc:
         sys.stderr.write(f"Error: {exc}\n")
@@ -103,6 +117,21 @@ def cmd_compact(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_upgrade(args: argparse.Namespace) -> int:
+    target = Path(args.path)
+    try:
+        store = BundleStore.load_store(target)
+        upgraded = store.upgrade_store()
+        print(
+            f"Upgraded bundlestore at {store.root} to schema v{upgraded.schema_version} "
+            f"(writer features: {upgraded.required_writer_features or 'none'})"
+        )
+        return 0
+    except StoreError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """
     Entry point for general bundlestore CLI.
@@ -132,6 +161,12 @@ def main(argv: list[str] | None = None) -> int:
         "--major", action="store_true", help="Perform major compaction into snapshot"
     )
     compact_p.set_defaults(func=cmd_compact)
+
+    upgrade_p = subparsers.add_parser(
+        "upgrade", help="Upgrade store metadata to the latest supported schema version"
+    )
+    upgrade_p.add_argument("path", help="Path to store directory")
+    upgrade_p.set_defaults(func=cmd_upgrade)
 
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
     return args.func(args)  # type: ignore[no-any-return]

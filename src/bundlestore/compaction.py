@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from bundlestore import __version__
 from bundlestore.bundle import BundleError, create_bundle, read_bundle_header, unbundle
 from bundlestore.store import BundleStore, StoreError
 
@@ -65,7 +66,7 @@ def minor_compaction(store: BundleStore, client_id: str | None = None) -> Path |
     if not reconciled_refs:
         raise CompactionError("Cannot compact store with no active references")
 
-    manifest = store.read_manifest()
+    manifest = store.require_write_capabilities()
     store.deltas_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -133,7 +134,7 @@ def major_compaction(store: BundleStore, client_id: str | None = None) -> Path:
     Writes a WORM manifest generation, updates manifest.json, and cleans up retired bundles.
     """
     resolved_client = client_id or os.environ.get("BUNDLESTORE_CLIENT_ID") or "compactor"
-    manifest = store.read_manifest()
+    manifest = store.require_write_capabilities()
     journal_entries = store.list_journal_entries()
     latest_seq = max((e.seq for e in journal_entries), default=manifest.last_journal_seq)
 
@@ -201,6 +202,7 @@ def major_compaction(store: BundleStore, client_id: str | None = None) -> Path:
         manifest.compacted_entry_ids = sorted(
             set(manifest.compacted_entry_ids) | {e.entry_id for e in journal_entries}
         )
+        manifest.client_version = __version__
         store.write_manifest_generation(manifest, client_id=resolved_client)
         store.write_manifest(manifest)
 

@@ -403,3 +403,31 @@ def test_push_raw_commit_oid_root_and_incremental(tmp_path: Path) -> None:
         capture_output=True,
     )
     assert verify.returncode == 0
+
+
+def test_push_blocked_on_unknown_writer_feature_while_list_works(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    store_dir = tmp_path / "store"
+    store = BundleStore.init_store(store_dir)
+    manifest = store.read_manifest()
+    manifest.required_writer_features = ["future-compactor"]
+    store.write_manifest(manifest)
+
+    # list still works (read-only compatibility)
+    in_list = io.StringIO("list\n")
+    out_list = io.StringIO()
+    RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_list, out_stream=out_list
+    ).run()
+    assert "@refs/heads/main HEAD\n\n" in out_list.getvalue()
+
+    # push is rejected with an actionable error
+    in_push = io.StringIO("push refs/heads/main:refs/heads/main\n\n")
+    out_push = io.StringIO()
+    RemoteHelper(
+        "origin", str(store_dir), repo_path=repo / ".git", in_stream=in_push, out_stream=out_push
+    ).run()
+    assert (
+        "error refs/heads/main Store requires unsupported writer feature(s): future-compactor"
+        in (out_push.getvalue())
+    )

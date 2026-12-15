@@ -12,7 +12,12 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-SCHEMA_VERSION = 1
+from bundlestore import __version__
+
+SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS: tuple[int, ...] = (1, 2)
+KNOWN_READER_FEATURES: frozenset[str] = frozenset()
+KNOWN_WRITER_FEATURES: frozenset[str] = frozenset()
 NULL_OID = "0" * 40
 
 
@@ -32,6 +37,10 @@ class CorruptStoreError(StoreError):
     """Raised when store metadata or journal records cannot be parsed."""
 
 
+class UnsupportedFeatureError(StoreError):
+    """Raised when a store requires capabilities not supported by this client."""
+
+
 @dataclass
 class Manifest:
     """Represents the root snapshot state of a bundle store."""
@@ -44,6 +53,32 @@ class Manifest:
     refs: dict[str, str] = field(default_factory=dict)
     last_journal_seq: int = 0
     compacted_entry_ids: list[str] = field(default_factory=list)
+    required_reader_features: list[str] = field(default_factory=list)
+    required_writer_features: list[str] = field(default_factory=list)
+    client_version: str | None = None
+
+    def check_read_capabilities(
+        self, known_reader_features: frozenset[str] = KNOWN_READER_FEATURES
+    ) -> None:
+        unknown = sorted(set(self.required_reader_features) - known_reader_features)
+        if unknown:
+            raise UnsupportedFeatureError(
+                f"Store requires unsupported reader feature(s): {', '.join(unknown)}. "
+                "Upgrade git-remote-bundlestore to read this store."
+            )
+
+    def check_write_capabilities(
+        self,
+        known_reader_features: frozenset[str] = KNOWN_READER_FEATURES,
+        known_writer_features: frozenset[str] = KNOWN_WRITER_FEATURES,
+    ) -> None:
+        self.check_read_capabilities(known_reader_features)
+        unknown = sorted(set(self.required_writer_features) - known_writer_features)
+        if unknown:
+            raise UnsupportedFeatureError(
+                f"Store requires unsupported writer feature(s): {', '.join(unknown)}. "
+                "Upgrade git-remote-bundlestore before pushing, compacting, or upgrading this store."
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -54,9 +89,10 @@ class Manifest:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Manifest:
         schema_ver = data.get("schema_version")
-        if schema_ver != SCHEMA_VERSION:
+        if schema_ver not in SUPPORTED_SCHEMA_VERSIONS:
             raise InvalidStoreError(
-                f"Unsupported schema version: {schema_ver} (expected {SCHEMA_VERSION})"
+                f"Unsupported schema version: {schema_ver} "
+                f"(supported: {', '.join(str(v) for v in SUPPORTED_SCHEMA_VERSIONS)})"
             )
         store_id = data.get("store_id")
         created_at = data.get("created_at")
@@ -66,11 +102,14 @@ class Manifest:
             store_id=str(store_id),
             created_at=str(created_at),
             default_branch=str(data.get("default_branch", "refs/heads/main")),
-            schema_version=schema_ver,
+            schema_version=int(schema_ver),
             base_snapshot=data.get("base_snapshot"),
             refs=dict(data.get("refs", {})),
             last_journal_seq=int(data.get("last_journal_seq", 0)),
             compacted_entry_ids=list(data.get("compacted_entry_ids", [])),
+            required_reader_features=list(data.get("required_reader_features", [])),
+            required_writer_features=list(data.get("required_writer_features", [])),
+            client_version=data.get("client_version"),
         )
 
     @classmethod
@@ -97,6 +136,7 @@ class JournalEntry:
     new_oid: str
     old_oid: str | None = None
     prerequisites: list[str] = field(default_factory=list)
+    client_version: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -128,6 +168,7 @@ class JournalEntry:
             new_oid=str(data["new_oid"]),
             old_oid=data.get("old_oid"),
             prerequisites=list(data.get("prerequisites", [])),
+            client_version=data.get("client_version"),
         )
 
     @classmethod
@@ -154,7 +195,19 @@ class BundleStore:
         self.incoming_dir = self.root / "incoming"
 
     @classmethod
-    def init_store(cls, path: Path | str, default_branch: str = "refs/heads/main") -> BundleStore:
+    def init_store(
+        cls,
+        path: Path | str,
+        default_branch: str = "refs/heads/main",
+        schema_version: int = SCHEMA_VERSION,
+        required_reader_features: list[str] | None = None,
+        required_writer_features: list[str] | None = None,
+    ) -> BundleStore:
+        if schema_version not in SUPPORTED_SCHEMA_VERSIONS:
+            raise InvalidStoreError(
+                f"Unsupported schema version: {schema_version} "
+                f"(supported: {', '.join(str(v) for v in SUPPORTED_SCHEMA_VERSIONS)})"
+            )
         store = cls(path)
         if store.manifest_path.exists():
             raise InvalidStoreError(f"Store already exists at {store.root}")
@@ -171,11 +224,15 @@ class BundleStore:
             store_id=str(uuid4()),
             created_at=now_iso,
             default_branch=default_branch,
-            schema_version=SCHEMA_VERSION,
+            schema_version=schema_version,
             base_snapshot=None,
             refs={},
             last_journal_seq=0,
+            required_reader_features=sorted(set(required_reader_features or [])),
+            required_writer_features=sorted(set(required_writer_features or [])),
+            client_version=__version__,
         )
+        initial_manifest.check_write_capabilities()
         store.write_manifest(initial_manifest)
         return store
 
@@ -223,6 +280,7 @@ class BundleStore:
 
         generations = self.list_manifest_generations()
         if not generations:
+            base_manifest.check_read_capabilities()
             return base_manifest
 
         candidates = [base_manifest, *generations]
@@ -232,15 +290,55 @@ class BundleStore:
             if m.base_snapshot is None or (self.snapshots_dir / m.base_snapshot).exists()
         ]
         pool = complete or candidates
-        return max(
+        selected = max(
             pool,
             key=lambda m: (
+                m.schema_version,
                 len(m.compacted_entry_ids),
                 m.last_journal_seq,
                 m.created_at,
                 m.base_snapshot or "",
             ),
         )
+        selected.check_read_capabilities()
+        return selected
+
+    def require_write_capabilities(self) -> Manifest:
+        manifest = self.read_manifest()
+        manifest.check_write_capabilities()
+        return manifest
+
+    def upgrade_store(
+        self,
+        *,
+        required_reader_features: list[str] | None = None,
+        required_writer_features: list[str] | None = None,
+        client_id: str = "upgrader",
+    ) -> Manifest:
+        manifest = self.require_write_capabilities()
+        merged_reader = sorted(
+            set(manifest.required_reader_features) | set(required_reader_features or [])
+        )
+        merged_writer = sorted(
+            set(manifest.required_writer_features) | set(required_writer_features or [])
+        )
+        upgraded = Manifest(
+            store_id=manifest.store_id,
+            created_at=datetime.now(timezone.utc).isoformat(),
+            default_branch=manifest.default_branch,
+            schema_version=SCHEMA_VERSION,
+            base_snapshot=manifest.base_snapshot,
+            refs=dict(manifest.refs),
+            last_journal_seq=manifest.last_journal_seq,
+            compacted_entry_ids=list(manifest.compacted_entry_ids),
+            required_reader_features=merged_reader,
+            required_writer_features=merged_writer,
+            client_version=__version__,
+        )
+        upgraded.check_write_capabilities()
+        self.write_manifest_generation(upgraded, client_id=client_id)
+        self.write_manifest(upgraded)
+        return upgraded
 
     def write_manifest_generation(self, manifest: Manifest, client_id: str = "compactor") -> Path:
         self.manifests_dir.mkdir(parents=True, exist_ok=True)

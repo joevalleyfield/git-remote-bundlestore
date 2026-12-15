@@ -46,8 +46,13 @@ Instead of mutating refs and writing loose objects in place, `git-remote-bundles
 4. **Two-Tier Compaction & Peer-Safe Manifests**:
    - **Minor Compaction**: Consolidates raw `incoming/` pushes into peer-unique WORM `deltas/delta-<timestamp>-<client>-<uuid>.bundle` files (safe under concurrent peer compaction) and retires processed `incoming/` files.
    - **Major Compaction**: Unpacks snapshots, deltas, and any pending `incoming/` pushes into a consolidated `base-<timestamp>-<hash>.bundle`, records every folded journal entry in `compacted_entry_ids`, writes an immutable WORM manifest generation to `manifests/<seq>-<client>-<id>.json` (plus updates `manifest.json`), and retires superseded bundles. Tracking `compacted_entry_ids` ensures `reconcile_refs()` only skips entries already folded into the active `base_snapshot`, never dropping a delayed peer's push due to a colliding or lower `seq`.
-   - **Monotonic Manifest Selection**: `read_manifest()` selects the highest `(len(compacted_entry_ids), last_journal_seq, created_at, base_snapshot)` across `manifest.json` and `manifests/*.json` whose `base_snapshot` exists on disk, preventing concurrent peer compactions from regressing state or failing on lagged snapshots.
-5. **Graceful Sync-Lag & Partial-Arrival Handling**:
+   - **Monotonic Manifest Selection**: `read_manifest()` selects the highest `(schema_version, len(compacted_entry_ids), last_journal_seq, created_at, base_snapshot)` across `manifest.json` and `manifests/*.json` whose `base_snapshot` exists on disk, preventing concurrent peer compactions from regressing state or failing on lagged snapshots.
+5. **Capability Negotiation & Two-Phase Store Upgrades**:
+   - Stores support `schema_version = 1` (legacy-compatible) and `schema_version = 2` (capability-negotiated, default for new stores).
+   - `schema_version = 2` manifests track operation-scoped feature gates: `required_reader_features` (required for `list`, `fetch`, `reconcile_refs`, `status`) and `required_writer_features` (required for `push`, `compact`, `gc`, `upgrade`), plus `client_version` telemetry on manifests and journal entries.
+   - If a client encounters an unknown writer feature, it remains read-only (`fetch`/`list` still work) and refuses writes/compactions with an actionable upgrade error rather than silently stripping fields or clobbering newer conventions.
+   - Existing `schema_version = 1` stores stay v1-compatible until explicitly upgraded via `bundlestore upgrade <store>`.
+6. **Graceful Sync-Lag & Partial-Arrival Handling**:
    - **Unjournaled Bundles**: Bundles in `incoming/` without a matching `journal/*.json` entry are ignored during `list` until their journal entry syncs.
    - **Out-of-Order / Lagged Bundles**: `fetch` unbundles in multi-pass dependency order and verifies all requested commits exist locally. If a bundle or prerequisite hasn't finished syncing yet, `fetch` aborts cleanly with a retryable sync-incomplete message without corrupting local refs; retrying once sync completes converges deterministically.
    - **Safe Compaction**: Compaction validates all reconciled ref tips exist in the unpacked bundle set before creating or retiring any files.
@@ -89,6 +94,9 @@ bundlestore refs /Users/tim/Dropbox/GitStores/myproject.bundlestore
 # Consolidate incoming pushes into a delta bundle (or add --major for a base snapshot)
 bundlestore compact /Users/tim/Dropbox/GitStores/myproject.bundlestore
 bundlestore compact --major /Users/tim/Dropbox/GitStores/myproject.bundlestore
+
+# Explicitly upgrade a schema v1 store to schema v2 (or activate new features)
+bundlestore upgrade /Users/tim/Dropbox/GitStores/myproject.bundlestore
 ```
 
 ---

@@ -532,3 +532,47 @@ def test_manifest_compacted_entry_ids_roundtrip_and_selection(tmp_path: Path) ->
     selected = store.read_manifest()
     assert selected.base_snapshot == "base-b.bundle"
     assert selected.compacted_entry_ids == ["e1", "e2", "e3"]
+
+
+def test_capability_negotiation_and_upgrade_store(tmp_path: Path) -> None:
+    from bundlestore.store import UnsupportedFeatureError
+
+    # Invalid schema_version on init_store
+    with pytest.raises(InvalidStoreError, match="Unsupported schema version"):
+        BundleStore.init_store(tmp_path / "bad.store", schema_version=99)
+
+    # Start as schema v1 store and upgrade explicitly to v2
+    store = BundleStore.init_store(tmp_path / "v1.store", schema_version=1)
+    assert store.read_manifest().schema_version == 1
+    upgraded = store.upgrade_store()
+    assert upgraded.schema_version == SCHEMA_VERSION
+    assert store.read_manifest().schema_version == SCHEMA_VERSION
+    assert len(store.list_manifest_generations()) == 1
+
+    # Unknown writer feature: read_manifest() & reconcile_refs() STILL work (read-only),
+    # while require_write_capabilities() and upgrade_store() fail with actionable error.
+    m = store.read_manifest()
+    m.required_writer_features = ["future-writer-feat"]
+    store.write_manifest_generation(m, client_id="future_peer")
+    store.write_manifest(m)
+    assert store.read_manifest().required_writer_features == ["future-writer-feat"]
+    assert store.reconcile_refs() == {}
+    with pytest.raises(UnsupportedFeatureError, match="future-writer-feat"):
+        store.require_write_capabilities()
+    with pytest.raises(UnsupportedFeatureError, match="future-writer-feat"):
+        store.upgrade_store()
+
+    # Unknown reader feature: read_manifest() fails loudly
+    m.required_reader_features = ["future-reader-feat"]
+    store.write_manifest_generation(m, client_id="future_peer")
+    store.write_manifest(m)
+    with pytest.raises(UnsupportedFeatureError, match="future-reader-feat"):
+        store.read_manifest()
+
+    # Also test unknown reader feature on a single-manifest (no manifests/) store
+    single = BundleStore.init_store(tmp_path / "single.store")
+    sm = single.read_manifest()
+    sm.required_reader_features = ["future-reader-only"]
+    single.write_manifest(sm)
+    with pytest.raises(UnsupportedFeatureError, match="future-reader-only"):
+        single.read_manifest()

@@ -14,8 +14,15 @@ from pathlib import Path
 from typing import TextIO
 from uuid import uuid4
 
+from bundlestore import __version__
 from bundlestore.bundle import create_bundle, unbundle
-from bundlestore.store import BundleStore, InvalidStoreError, JournalEntry, StoreNotFoundError
+from bundlestore.store import (
+    BundleStore,
+    InvalidStoreError,
+    JournalEntry,
+    StoreNotFoundError,
+    UnsupportedFeatureError,
+)
 
 
 def parse_remote_url(url: str) -> Path:
@@ -208,6 +215,12 @@ class RemoteHelper:
 
             _, src, dst = match.groups()
 
+            try:
+                store.require_write_capabilities()
+            except UnsupportedFeatureError as exc:
+                self.out_stream.write(f"error {dst} {exc}\n")
+                continue
+
             # Handle deletion: push :refs/heads/branch
             if not src:
                 entry = JournalEntry(
@@ -220,6 +233,7 @@ class RemoteHelper:
                     old_oid=store.reconcile_refs().get(dst),
                     new_oid="",
                     prerequisites=[],
+                    client_version=__version__,
                 )
                 store.record_journal_entry(entry)
                 self.out_stream.write(f"ok {dst}\n")
@@ -317,6 +331,7 @@ class RemoteHelper:
                     old_oid=base_oid,
                     new_oid=local_tip,
                     prerequisites=prereqs,
+                    client_version=__version__,
                 )
                 store.record_journal_entry(entry)
                 self.out_stream.write(f"ok {dst}\n")
