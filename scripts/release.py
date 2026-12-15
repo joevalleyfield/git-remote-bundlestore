@@ -21,7 +21,7 @@ SEMVER_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
 )
-VERSION_ASSIGN_RE = re.compile(r'^__version__\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
+VERSION_ASSIGN_RE = re.compile(r'^__version__\s*=\s*"([^"]+)"[ \t]*$', re.MULTILINE)
 
 
 def read_current_version() -> str:
