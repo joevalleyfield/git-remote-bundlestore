@@ -365,13 +365,18 @@ class RemoteHelper:
 
         store = self._get_store(create_if_missing=False)
         if store is not None:
-            # Unbundle all bundles from snapshots, deltas, and incoming.
+            # Unbundle active base snapshot, active deltas, and active incoming.
             # Retry in passes so bundles that sort out of causal order
             # (e.g. same-second pushes or lagged sync) succeed once their
             # prerequisites are unbundled.
+            manifest = store.read_manifest()
             pending: list[Path] = []
-            for category in ("snapshots", "deltas", "incoming"):
-                pending.extend(store.list_bundles(category))
+            if manifest.base_snapshot:
+                snap = store.snapshots_dir / manifest.base_snapshot
+                if snap.exists():
+                    pending.append(snap)
+            pending.extend(store.list_active_bundles("deltas"))
+            pending.extend(store.list_active_bundles("incoming"))
 
             while pending:
                 next_pending: list[Path] = []

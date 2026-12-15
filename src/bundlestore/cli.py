@@ -121,10 +121,33 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     target = Path(args.path)
     try:
         store = BundleStore.load_store(target)
-        upgraded = store.upgrade_store()
+        upgraded = store.upgrade_store(required_writer_features=args.enable or None)
         print(
             f"Upgraded bundlestore at {store.root} to schema v{upgraded.schema_version} "
             f"(writer features: {upgraded.required_writer_features or 'none'})"
+        )
+        return 0
+    except StoreError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+
+def cmd_gc(args: argparse.Namespace) -> int:
+    from bundlestore.compaction import gc_store, parse_duration
+
+    target = Path(args.path)
+    try:
+        older_than_seconds = parse_duration(args.older_than)
+        store = BundleStore.load_store(target)
+        report = gc_store(store, older_than_seconds=older_than_seconds, dry_run=args.dry_run)
+        prefix = "GC dry-run" if report.dry_run else "GC completed"
+        print(
+            f"{prefix}: {report.total_removed} file(s) "
+            f"(snapshots={len(report.removed_snapshots)}, "
+            f"deltas={len(report.removed_deltas)}, "
+            f"incoming={len(report.removed_incoming)}, "
+            f"journal={len(report.removed_journal)}, "
+            f"manifests={len(report.removed_manifests)})"
         )
         return 0
     except StoreError as exc:
@@ -166,7 +189,27 @@ def main(argv: list[str] | None = None) -> int:
         "upgrade", help="Upgrade store metadata to the latest supported schema version"
     )
     upgrade_p.add_argument("path", help="Path to store directory")
+    upgrade_p.add_argument(
+        "--enable",
+        action="append",
+        default=[],
+        help="Activate a writer capability feature (e.g. worm-gc)",
+    )
     upgrade_p.set_defaults(func=cmd_upgrade)
+
+    gc_p = subparsers.add_parser(
+        "gc", help="Reclaim superseded bundles, journal entries, and manifests after grace window"
+    )
+    gc_p.add_argument("path", help="Path to store directory")
+    gc_p.add_argument(
+        "--older-than",
+        default="24h",
+        help="Minimum file age before deletion (e.g. 0s, 30m, 24h, 7d; default: 24h)",
+    )
+    gc_p.add_argument(
+        "--dry-run", action="store_true", help="Report eligible files without deleting them"
+    )
+    gc_p.set_defaults(func=cmd_gc)
 
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
     return args.func(args)  # type: ignore[no-any-return]

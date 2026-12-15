@@ -46,7 +46,7 @@ Instead of mutating refs and writing loose objects in place, `git-remote-bundles
 4. **Two-Tier Compaction & Peer-Safe Manifests**:
    - **Minor Compaction**: Consolidates raw `incoming/` pushes into peer-unique WORM `deltas/delta-<timestamp>-<client>-<uuid>.bundle` files (safe under concurrent peer compaction) and retires processed `incoming/` files.
    - **Major Compaction**: Unpacks snapshots, deltas, and any pending `incoming/` pushes into a consolidated `base-<timestamp>-<hash>.bundle`, records every folded journal entry in `compacted_entry_ids`, writes an immutable WORM manifest generation to `manifests/<seq>-<client>-<id>.json` (plus updates `manifest.json`), and retires superseded bundles. Tracking `compacted_entry_ids` ensures `reconcile_refs()` only skips entries already folded into the active `base_snapshot`, never dropping a delayed peer's push due to a colliding or lower `seq`.
-   - **Monotonic Manifest Selection**: `read_manifest()` selects the highest `(schema_version, len(compacted_entry_ids), last_journal_seq, created_at, base_snapshot)` across `manifest.json` and `manifests/*.json` whose `base_snapshot` exists on disk, preventing concurrent peer compactions from regressing state or failing on lagged snapshots.
+   - **Grace-Period Garbage Collection (`worm-gc`)**: When `worm-gc` is enabled on a v2 store (`bundlestore upgrade --enable worm-gc`), compaction is strictly additive (no immediate `unlink()`), `fetch` and `compact` skip already-compacted bundles via `compacted_entry_ids`/`compacted_bundles` and delta sidecars, and `bundlestore gc --older-than <duration>` safely reclaims superseded snapshots, deltas, incoming bundles, compacted journal entries, and old manifest generations after a sync grace window.
 5. **Capability Negotiation & Two-Phase Store Upgrades**:
    - Stores support `schema_version = 1` (legacy-compatible) and `schema_version = 2` (capability-negotiated, default for new stores).
    - `schema_version = 2` manifests track operation-scoped feature gates: `required_reader_features` (required for `list`, `fetch`, `reconcile_refs`, `status`) and `required_writer_features` (required for `push`, `compact`, `gc`, `upgrade`), plus `client_version` telemetry on manifests and journal entries.
@@ -97,6 +97,10 @@ bundlestore compact --major /Users/tim/Dropbox/GitStores/myproject.bundlestore
 
 # Explicitly upgrade a schema v1 store to schema v2 (or activate new features)
 bundlestore upgrade /Users/tim/Dropbox/GitStores/myproject.bundlestore
+bundlestore upgrade --enable worm-gc /Users/tim/Dropbox/GitStores/myproject.bundlestore
+
+# Reclaim superseded bundles, journal entries, and manifests older than the grace window
+bundlestore gc --older-than 24h /Users/tim/Dropbox/GitStores/myproject.bundlestore
 ```
 
 ---

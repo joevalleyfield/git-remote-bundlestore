@@ -8,7 +8,6 @@
 <!-- WORKBOARD:NOW:START -->
 - **[`261214-incremental-deltas-and-auto-compact`]** `minor_compaction()` excludes both `base_snapshot` OIDs and existing active `deltas/` tips (`^base_oids ^delta_tips .. reconciled_refs`), producing st...
 - **[`261214-no-software-drop-in-bundle-mode`]** A dedicated `drop/` directory in the store layout accepts raw `.bundle` files created with plain `git bundle create` (no `journal/*.json` required fro...
-- **[`261214-worm-compaction-and-grace-period-gc`]** Under the `worm-gc` capability (enabled via `bundlestore upgrade` / new v2 stores), compaction is strictly additive: `major_compaction()` writes `snap...
 <!-- WORKBOARD:NOW:END -->
 
 ## 1. Relationship Tree
@@ -32,6 +31,7 @@
 ## 3. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- **[`261214-worm-compaction-and-grace-period-gc`]** - `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 74 passed with 100.00% statement and br
 - **[`261214-store-capability-negotiation-and-upgrade`]** - `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 73 passed with 100.00% statement and br
 - **[`261204-replace-seq-with-timestamp-hash-ordering`]** - `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 68 passed with 100.00% statement and br
 - **[`261204-disconnected-root-history-divergence`]** - `uv run pytest`: 53 passed with 100.00% statement and branch coverage (682 statements, 188 branches, 0 missing).
@@ -41,5 +41,4 @@
 - **[`260923-storage-schema-journal`]** - `uv run pytest`: 17 passed in 0.38s with 100.00% statement and branch coverage (205 statements, 42 branches, 0 missing
 - **[`260923-scaffold-project-disciplines`]** - `uvt run pytest`: 1 passed in 0.02s with 100.00% statement and branch coverage (`--cov-fail-under=100`).
 - **[`260923-remote-helper-wire-protocol`]** - `uv run pytest`: 40 passed in 0.84s with 100.00% statement and branch coverage (534 statements, 140 branches, 0 missin
-- **[`260923-multi-client-bdd-scenarios`]** - `uv run pytest tests/test_bdd_sync.py -v`: 4/4 scenarios passed.
 <!-- WORKBOARD:CLOSED:END -->

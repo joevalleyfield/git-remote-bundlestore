@@ -17,7 +17,7 @@ from bundlestore import __version__
 SCHEMA_VERSION = 2
 SUPPORTED_SCHEMA_VERSIONS: tuple[int, ...] = (1, 2)
 KNOWN_READER_FEATURES: frozenset[str] = frozenset()
-KNOWN_WRITER_FEATURES: frozenset[str] = frozenset()
+KNOWN_WRITER_FEATURES: frozenset[str] = frozenset({"worm-gc"})
 NULL_OID = "0" * 40
 
 
@@ -53,6 +53,7 @@ class Manifest:
     refs: dict[str, str] = field(default_factory=dict)
     last_journal_seq: int = 0
     compacted_entry_ids: list[str] = field(default_factory=list)
+    compacted_bundles: list[str] = field(default_factory=list)
     required_reader_features: list[str] = field(default_factory=list)
     required_writer_features: list[str] = field(default_factory=list)
     client_version: str | None = None
@@ -107,6 +108,7 @@ class Manifest:
             refs=dict(data.get("refs", {})),
             last_journal_seq=int(data.get("last_journal_seq", 0)),
             compacted_entry_ids=list(data.get("compacted_entry_ids", [])),
+            compacted_bundles=list(data.get("compacted_bundles", [])),
             required_reader_features=list(data.get("required_reader_features", [])),
             required_writer_features=list(data.get("required_writer_features", [])),
             client_version=data.get("client_version"),
@@ -331,6 +333,7 @@ class BundleStore:
             refs=dict(manifest.refs),
             last_journal_seq=manifest.last_journal_seq,
             compacted_entry_ids=list(manifest.compacted_entry_ids),
+            compacted_bundles=list(manifest.compacted_bundles),
             required_reader_features=merged_reader,
             required_writer_features=merged_writer,
             client_version=__version__,
@@ -470,3 +473,39 @@ class BundleStore:
         bundles = [p for p in target_dir.glob("*.bundle") if p.is_file()]
         bundles.sort()
         return bundles
+
+    def write_delta_metadata(self, delta_path: Path, folded_incoming: list[str]) -> Path:
+        meta_path = delta_path.with_suffix(".json")
+        tmp_path = meta_path.with_suffix(f".tmp.{os.getpid()}.{uuid4().hex[:8]}")
+        payload = json.dumps(
+            {
+                "delta_file": f"deltas/{delta_path.name}",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "folded_incoming": sorted(set(folded_incoming)),
+                "client_version": __version__,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, meta_path)
+        return meta_path
+
+    def _folded_incoming_from_deltas(self, compacted_bundles: set[str]) -> set[str]:
+        if not self.deltas_dir.exists():
+            return set()
+        folded: set[str] = set()
+        for meta_file in sorted(self.deltas_dir.glob("*.json")):
+            delta_rel = f"deltas/{meta_file.stem}.bundle"
+            if delta_rel in compacted_bundles:
+                continue
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+            folded.update(data.get("folded_incoming", []))
+        return folded
+
+    def list_active_bundles(self, category: Literal["deltas", "incoming"]) -> list[Path]:
+        manifest = self.read_manifest()
+        retired = set(manifest.compacted_bundles)
+        if category == "incoming":
+            retired |= self._folded_incoming_from_deltas(retired)
+        return [p for p in self.list_bundles(category) if f"{category}/{p.name}" not in retired]

@@ -222,3 +222,157 @@ def test_compaction_missing_base_snapshot_file(tmp_path: Path) -> None:
 
     with pytest.raises(CompactionError, match="Base snapshot bundle missing"):
         major_compaction(store)
+
+
+def test_worm_gc_compaction_lifecycle_and_gc_store(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from bundlestore.compaction import gc_store, parse_duration
+    from bundlestore.store import StoreError
+
+    assert parse_duration("0s") == 0.0
+    assert parse_duration("2m") == 120.0
+    assert parse_duration("1h") == 3600.0
+    assert parse_duration("1d") == 86400.0
+    with pytest.raises(StoreError, match="Invalid duration"):
+        parse_duration("forever")
+
+    repo = _init_repo_with_commits(tmp_path / "repo")
+    store_dir = tmp_path / "store"
+    BundleStore.init_store(store_dir, required_writer_features=["worm-gc"])
+
+    # Push commit 1
+    RemoteHelper(
+        "origin",
+        str(store_dir),
+        repo_path=repo / ".git",
+        in_stream=io.StringIO("push refs/heads/main:refs/heads/main\n\n"),
+        out_stream=io.StringIO(),
+    ).run()
+
+    store = BundleStore.load_store(store_dir)
+    # Minor compaction under worm-gc does NOT unlink incoming/, writes delta sidecar
+    delta1 = minor_compaction(store, client_id="peer_a")
+    assert delta1 is not None
+    assert delta1.with_suffix(".json").exists()
+    assert len(store.list_bundles("incoming")) == 1
+    assert store.list_active_bundles("incoming") == []
+    # Second minor_compaction sees no active incoming and returns None (no loop!)
+    assert minor_compaction(store, client_id="peer_a") is None
+
+    # Major compaction #1 under worm-gc does NOT unlink delta1 or incoming/
+    snap1 = major_compaction(store, client_id="peer_a")
+    assert delta1.exists()
+    assert len(store.list_bundles("incoming")) == 1
+    assert store.list_active_bundles("deltas") == []
+    assert store.list_active_bundles("incoming") == []
+
+    # Push commit 2 and run major compaction #2 (creates snap2, keeps snap1 on disk)
+    (repo / "file2.txt").write_text("v2\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "Commit 2"], check=True)
+    RemoteHelper(
+        "origin",
+        str(store_dir),
+        repo_path=repo / ".git",
+        in_stream=io.StringIO("push refs/heads/main:refs/heads/main\n\n"),
+        out_stream=io.StringIO(),
+    ).run()
+    snap2 = major_compaction(store, client_id="peer_a")
+    assert snap1.exists()
+    assert snap2.exists()
+
+    # Fetch into fresh repo succeeds while old bundles are still on disk
+    fresh = tmp_path / "fresh"
+    subprocess.run(["git", "init", "-b", "main", str(fresh)], check=True, capture_output=True)
+    tip2 = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    out_f = io.StringIO()
+    RemoteHelper(
+        "origin",
+        str(store_dir),
+        repo_path=fresh / ".git",
+        in_stream=io.StringIO(f"fetch {tip2} refs/heads/main\n\n"),
+        out_stream=out_f,
+    ).run()
+    assert out_f.getvalue() == "\n"
+
+    # GC with 24h grace window reclaims nothing yet (all files are fresh)
+    report_wait = gc_store(store, older_than_seconds=86400.0)
+    assert report_wait.total_removed == 0
+
+    # GC dry-run with 0s reports all superseded files without deleting them
+    ret_dry = main(["gc", "--older-than", "0s", "--dry-run", str(store_dir)])
+    assert ret_dry == 0
+    dry_out = capsys.readouterr().out
+    assert "GC dry-run:" in dry_out
+    assert snap1.exists()
+
+    # GC real run with 0s reclaims superseded snapshot, delta + sidecar, incoming, journal, old manifest
+    ret_gc = main(["gc", "--older-than", "0s", str(store_dir)])
+    assert ret_gc == 0
+    gc_out = capsys.readouterr().out
+    assert "GC completed:" in gc_out
+    assert not snap1.exists()
+    assert snap2.exists()
+    assert store.list_bundles("deltas") == []
+    assert not delta1.with_suffix(".json").exists()
+    assert store.list_bundles("incoming") == []
+    assert store.list_journal_entries() == []
+    assert len(store.list_manifest_generations()) == 1
+
+    # CLI gc error on invalid duration
+    ret_err = main(["gc", "--older-than", "bogus", str(store_dir)])
+    assert ret_err == 1
+    assert "Error:" in capsys.readouterr().err
+
+    # Uninitialized / missing dirs edge cases in _folded_incoming_from_deltas & gc_store
+    empty_store = BundleStore.init_store(tmp_path / "empty_gc")
+    empty_store.deltas_dir.rmdir()
+    empty_store.journal_dir.rmdir()
+    empty_store.manifests_dir.rmdir()
+    assert empty_store.list_active_bundles("incoming") == []
+    assert gc_store(empty_store, older_than_seconds=0.0).total_removed == 0
+
+    # GC with a compacted delta that has NO .json sidecar, plus an uncompacted journal entry
+    from bundlestore.store import JournalEntry
+
+    edge_store = BundleStore.init_store(tmp_path / "edge_gc", required_writer_features=["worm-gc"])
+    orphan_delta = edge_store.deltas_dir / "delta-old.bundle"
+    orphan_delta.write_bytes(b"# v2 git bundle\n")
+    em = edge_store.read_manifest()
+    em.compacted_bundles = ["deltas/delta-old.bundle"]
+    edge_store.write_manifest(em)
+    edge_store.record_journal_entry(
+        JournalEntry(
+            seq=1,
+            entry_id="uncompacted-1",
+            client_id="peer_a",
+            timestamp="2026-12-14T00:00:00Z",
+            bundle_file="incoming/pending.bundle",
+            ref_name="refs/heads/main",
+            new_oid="1111" * 10,
+        )
+    )
+    edge_rep = gc_store(edge_store, older_than_seconds=0.0)
+    assert len(edge_rep.removed_deltas) == 1
+    assert len(edge_rep.removed_journal) == 0
+
+    # Fetch when manifest.base_snapshot is missing on disk reports sync incomplete cleanly
+    em.base_snapshot = "missing-snap.bundle"
+    edge_store.write_manifest(em)
+    err_f = io.StringIO()
+    h_missing = RemoteHelper(
+        "origin",
+        str(tmp_path / "edge_gc"),
+        repo_path=fresh / ".git",
+        in_stream=io.StringIO(f"fetch {'9999' * 10} refs/heads/main\n\n"),
+        out_stream=io.StringIO(),
+        err_stream=err_f,
+    )
+    assert h_missing.run() == 1
+    assert "sync incomplete" in err_f.getvalue()

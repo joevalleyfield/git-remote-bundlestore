@@ -5,15 +5,57 @@ Minor and major compaction consolidation engine for bundlestore.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
+import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from bundlestore import __version__
 from bundlestore.bundle import BundleError, create_bundle, read_bundle_header, unbundle
-from bundlestore.store import BundleStore, StoreError
+from bundlestore.store import BundleStore, JournalEntry, Manifest, StoreError
+
+DURATION_RE = re.compile(r"^(\d+)([smhd])$")
+DURATION_MULTIPLIERS: dict[str, float] = {
+    "s": 1.0,
+    "m": 60.0,
+    "h": 3600.0,
+    "d": 86400.0,
+}
+
+
+@dataclass
+class GCReport:
+    """Summary of files removed (or eligible under dry-run) by gc_store()."""
+
+    dry_run: bool
+    removed_snapshots: list[Path] = field(default_factory=list)
+    removed_deltas: list[Path] = field(default_factory=list)
+    removed_incoming: list[Path] = field(default_factory=list)
+    removed_journal: list[Path] = field(default_factory=list)
+    removed_manifests: list[Path] = field(default_factory=list)
+
+    @property
+    def total_removed(self) -> int:
+        return (
+            len(self.removed_snapshots)
+            + len(self.removed_deltas)
+            + len(self.removed_incoming)
+            + len(self.removed_journal)
+            + len(self.removed_manifests)
+        )
+
+
+def parse_duration(spec: str) -> float:
+    """Parse a duration string such as '0s', '30m', '24h', or '7d' into seconds."""
+    match = DURATION_RE.match(spec.strip())
+    if not match:
+        raise StoreError(f"Invalid duration {spec!r}: expected <int><s|m|h|d> (e.g. 24h, 7d)")
+    amount, unit = match.groups()
+    return int(amount) * DURATION_MULTIPLIERS[unit]
 
 
 class CompactionError(StoreError):
@@ -58,7 +100,7 @@ def minor_compaction(store: BundleStore, client_id: str | None = None) -> Path |
         .replace("/", "_")
         .replace(" ", "_")
     )
-    incoming = store.list_bundles("incoming")
+    incoming = store.list_active_bundles("incoming")
     if not incoming:
         return None
 
@@ -67,6 +109,8 @@ def minor_compaction(store: BundleStore, client_id: str | None = None) -> Path |
         raise CompactionError("Cannot compact store with no active references")
 
     manifest = store.require_write_capabilities()
+    worm_gc = "worm-gc" in manifest.required_writer_features
+    active_deltas = store.list_active_bundles("deltas")
     store.deltas_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -87,8 +131,8 @@ def minor_compaction(store: BundleStore, client_id: str | None = None) -> Path |
             base_header = read_bundle_header(base_file)
             base_oids = list(base_header.references.values())
 
-        # Unbundle existing deltas and incoming in dependency order
-        _unbundle_ordered(tmp_repo, [*store.list_bundles("deltas"), *incoming])
+        # Unbundle existing active deltas and incoming in dependency order
+        _unbundle_ordered(tmp_repo, [*active_deltas, *incoming])
 
         # Update refs in temporary bare repo
         for ref_name, oid in reconciled_refs.items():
@@ -120,9 +164,15 @@ def minor_compaction(store: BundleStore, client_id: str | None = None) -> Path |
             tmp_target.unlink(missing_ok=True)
             raise CompactionError(f"Failed to create delta bundle: {exc}") from exc
 
-        # Remove squashed incoming files
-        for inc_path in incoming:
-            inc_path.unlink(missing_ok=True)
+        if worm_gc:
+            store.write_delta_metadata(
+                target_path,
+                folded_incoming=[f"incoming/{p.name}" for p in incoming],
+            )
+        else:
+            # Remove squashed incoming files
+            for inc_path in incoming:
+                inc_path.unlink(missing_ok=True)
 
     return target_path
 
@@ -135,6 +185,7 @@ def major_compaction(store: BundleStore, client_id: str | None = None) -> Path:
     """
     resolved_client = client_id or os.environ.get("BUNDLESTORE_CLIENT_ID") or "compactor"
     manifest = store.require_write_capabilities()
+    worm_gc = "worm-gc" in manifest.required_writer_features
     journal_entries = store.list_journal_entries()
     latest_seq = max((e.seq for e in journal_entries), default=manifest.last_journal_seq)
 
@@ -142,8 +193,8 @@ def major_compaction(store: BundleStore, client_id: str | None = None) -> Path:
     if not reconciled_refs:
         raise CompactionError("Cannot compact store with no active references")
 
-    deltas_to_retire = store.list_bundles("deltas")
-    incoming_to_retire = store.list_bundles("incoming")
+    deltas_to_retire = store.list_active_bundles("deltas")
+    incoming_to_retire = store.list_active_bundles("incoming")
     snapshots_to_retire = store.list_bundles("snapshots")
     store.snapshots_dir.mkdir(parents=True, exist_ok=True)
 
@@ -202,17 +253,99 @@ def major_compaction(store: BundleStore, client_id: str | None = None) -> Path:
         manifest.compacted_entry_ids = sorted(
             set(manifest.compacted_entry_ids) | {e.entry_id for e in journal_entries}
         )
+        newly_compacted_bundles = {
+            *(f"deltas/{p.name}" for p in deltas_to_retire),
+            *(f"incoming/{p.name}" for p in incoming_to_retire),
+            *(e.bundle_file for e in journal_entries if e.bundle_file),
+        }
+        manifest.compacted_bundles = sorted(
+            set(manifest.compacted_bundles) | newly_compacted_bundles
+        )
         manifest.client_version = __version__
         store.write_manifest_generation(manifest, client_id=resolved_client)
         store.write_manifest(manifest)
 
-        # Clean up retired deltas, incoming, and old snapshot bundles
-        for delta_path in deltas_to_retire:
-            delta_path.unlink(missing_ok=True)
-        for inc_path in incoming_to_retire:
-            inc_path.unlink(missing_ok=True)
-        for old_base in snapshots_to_retire:
-            if old_base.name != new_base_name:
-                old_base.unlink(missing_ok=True)
+        if not worm_gc:
+            # Clean up retired deltas, incoming, and old snapshot bundles immediately
+            for delta_path in deltas_to_retire:
+                delta_path.unlink(missing_ok=True)
+            for inc_path in incoming_to_retire:
+                inc_path.unlink(missing_ok=True)
+            for old_base in snapshots_to_retire:
+                if old_base.name != new_base_name:
+                    old_base.unlink(missing_ok=True)
 
     return target_path
+
+
+def gc_store(
+    store: BundleStore,
+    *,
+    older_than_seconds: float = 86400.0,
+    dry_run: bool = False,
+) -> GCReport:
+    """
+    Reclaim superseded snapshots, compacted deltas/incoming bundles, compacted
+    journal entries, and superseded manifest generations older than the grace window.
+    Deletes compacted incoming bundles before their journal records so no orphaned
+    unjournaled bundles are left behind.
+    """
+    manifest = store.require_write_capabilities()
+    cutoff = time.time() - older_than_seconds
+    report = GCReport(dry_run=dry_run)
+
+    def _is_eligible(path: Path) -> bool:
+        return path.stat().st_mtime <= cutoff
+
+    def _reclaim(path: Path, bucket: list[Path]) -> None:
+        if not dry_run:
+            path.unlink(missing_ok=True)
+        bucket.append(path)
+
+    # 1. Superseded snapshots (never delete active base_snapshot)
+    for snap in store.list_bundles("snapshots"):
+        if snap.name != manifest.base_snapshot and _is_eligible(snap):
+            _reclaim(snap, report.removed_snapshots)
+
+    compacted_bundles = set(manifest.compacted_bundles)
+    compacted_ids = set(manifest.compacted_entry_ids)
+
+    # 2. Compacted deltas and their metadata sidecars
+    for delta in store.list_bundles("deltas"):
+        if f"deltas/{delta.name}" in compacted_bundles and _is_eligible(delta):
+            _reclaim(delta, report.removed_deltas)
+            sidecar = delta.with_suffix(".json")
+            if sidecar.exists():
+                _reclaim(sidecar, report.removed_deltas)
+
+    # 3. Compacted incoming bundles (removed BEFORE their journal JSON files)
+    journal_files: list[tuple[Path, JournalEntry]] = []
+    if store.journal_dir.exists():
+        for jf in sorted(store.journal_dir.glob("*.json")):
+            entry = JournalEntry.from_json(jf.read_text(encoding="utf-8"))
+            journal_files.append((jf, entry))
+            if entry.entry_id in compacted_ids and entry.bundle_file:
+                compacted_bundles.add(entry.bundle_file)
+
+    for inc in store.list_bundles("incoming"):
+        if f"incoming/{inc.name}" in compacted_bundles and _is_eligible(inc):
+            _reclaim(inc, report.removed_incoming)
+
+    # 4. Compacted journal entries
+    for jf, entry in journal_files:
+        if entry.entry_id in compacted_ids and _is_eligible(jf):
+            _reclaim(jf, report.removed_journal)
+
+    # 5. Superseded manifest generations (keep the active manifest generation)
+    if store.manifests_dir.exists():
+        for mf in sorted(store.manifests_dir.glob("*.json")):
+            gen = Manifest.from_json(mf.read_text(encoding="utf-8"))
+            is_active = (
+                gen.created_at == manifest.created_at
+                and gen.base_snapshot == manifest.base_snapshot
+                and gen.schema_version == manifest.schema_version
+            )
+            if not is_active and _is_eligible(mf):
+                _reclaim(mf, report.removed_manifests)
+
+    return report

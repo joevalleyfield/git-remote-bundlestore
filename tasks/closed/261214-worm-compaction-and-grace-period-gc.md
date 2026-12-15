@@ -53,15 +53,19 @@ Separate compaction (strictly additive WORM writes) from deletion (`bundlestore 
 - Add unit, CLI, and concurrency/sync-lag tests with 100% coverage.
 
 ## Evidence
-- `uv run pytest` passes with 100% statement and branch coverage.
-- Stress test demonstrates a lagged peer fetching cleanly while a new snapshot is in flight (no premature deletion) and `bundlestore gc` reclaiming superseded snapshots, deltas, incoming bundles, journal JSONs, and manifest generations after the grace window.
+- `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 74 passed with 100.00% statement and branch coverage (970 statements, 266 branches, 0 missing).
+- `uv run ruff check .`, `uv run ruff format --check .`, and `uv run mypy src tests` all pass with zero issues.
+- Added `test_worm_gc_compaction_lifecycle_and_gc_store` in `tests/test_compaction.py` covering WORM minor/major compaction, active-bundle skipping, `bundlestore gc` dry-run and real reclamation, grace-window enforcement, and edge cases.
 
 ## Decisions
+- Registered `"worm-gc"` in `KNOWN_WRITER_FEATURES`, activated via `bundlestore upgrade --enable worm-gc` or `BundleStore.init_store(..., required_writer_features=["worm-gc"])`.
+- Added `Manifest.compacted_bundles` and WORM `deltas/<stem>.json` sidecars plus `BundleStore.list_active_bundles()` so `fetch`, `minor_compaction()`, and `major_compaction()` skip already-compacted bundles without immediate deletion.
+- Implemented `gc_store()` and `bundlestore gc [--older-than <duration>] [--dry-run]`, deleting compacted `incoming/` bundles before their `journal/*.json` entries so no orphaned unjournaled bundles remain.
 
 ## Open Fronts
 
 ## Next Actions
-- [ ] Design the active-vs-superseded bundle filtering rule and `gc` eligibility timestamp rule in `README.md`.
-- [ ] Implement WORM-only compaction (under `worm-gc` capability) and compacted-bundle skipping in `store.py`, `compaction.py`, and `remote_helper.py`.
-- [ ] Implement `bundlestore gc` (with `--older-than` and `--dry-run`) in `cli.py`.
-- [ ] Add unit, CLI, and sync-lag tests with 100% coverage.
+- [x] Design the active-vs-superseded bundle filtering rule and `gc` eligibility timestamp rule in `README.md`.
+- [x] Implement WORM-only compaction (under `worm-gc` capability) and compacted-bundle skipping in `store.py`, `compaction.py`, and `remote_helper.py`.
+- [x] Implement `bundlestore gc` (with `--older-than` and `--dry-run`) in `cli.py`.
+- [x] Add unit, CLI, and sync-lag tests with 100% coverage.
