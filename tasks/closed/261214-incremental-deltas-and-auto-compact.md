@@ -51,15 +51,18 @@ Eliminate quadratic $O(k^2)$ delta duplication in `minor_compaction()`, add best
 - Add unit and stress tests in `tests/test_compaction.py`, `tests/test_remote_helper.py`, and `tests/test_concurrency_stress.py`.
 
 ## Evidence
-- `uv run pytest` passes with 100% statement and branch coverage.
-- Tests prove repeated `minor_compaction()` produces strictly incremental non-duplicating deltas, and `push` auto-compacts at threshold while staying non-fatal on sync-lag `CompactionError`.
+- `env NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost uv run pytest`: 76 passed with 100.00% statement and branch coverage (1001 statements, 286 branches, 0 missing).
+- `uv run ruff check .`, `uv run ruff format --check .`, and `uv run mypy src tests` all pass with zero issues.
+- Added `test_minor_compaction_strictly_incremental_and_empty_delta` and `test_auto_compact_thresholds_cooldown_and_nonfatal_push` in `tests/test_compaction.py`.
 
 ## Decisions
+- Excluded both `base_snapshot` OIDs and active `deltas/` tip OIDs in `minor_compaction()`, using `git rev-list --count` to skip creating empty delta bundles when incoming commits are already covered.
+- Wired best-effort, non-fatal `auto_compact()` into `RemoteHelper.handle_push()` with configurable env thresholds (`BUNDLESTORE_AUTO_COMPACT`, `BUNDLESTORE_MINOR_THRESHOLD=10`, `BUNDLESTORE_MAJOR_THRESHOLD=5`, `BUNDLESTORE_COMPACT_COOLDOWN=60`).
 
 ## Open Fronts
 
 ## Next Actions
-- [ ] Update `README.md` with the incremental-delta and `auto-compact` contract and lifecycle guide.
-- [ ] Switch `minor_compaction()` to strictly incremental deltas with empty-delta handling.
-- [ ] Add best-effort, non-fatal `auto-compact` (with thresholds, cooldown, and opt-out) to `RemoteHelper.handle_push()`.
-- [ ] Add unit and integration tests maintaining 100% coverage.
+- [x] Update `README.md` with the incremental-delta and `auto-compact` contract and lifecycle guide.
+- [x] Switch `minor_compaction()` to strictly incremental deltas with empty-delta handling.
+- [x] Add best-effort, non-fatal `auto-compact` (with thresholds, cooldown, and opt-out) to `RemoteHelper.handle_push()`.
+- [x] Add unit and integration tests maintaining 100% coverage.

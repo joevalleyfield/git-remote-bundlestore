@@ -122,17 +122,20 @@ def minor_compaction(store: BundleStore, client_id: str | None = None) -> Path |
             env=_clean_env(),
         )
 
-        base_oids: list[str] = []
+        excluded_oids: set[str] = set()
         if manifest.base_snapshot:
             base_file = store.snapshots_dir / manifest.base_snapshot
             if not base_file.exists():
                 raise CompactionError(f"Base snapshot bundle missing: {base_file}")
             unbundle(tmp_repo, base_file)
             base_header = read_bundle_header(base_file)
-            base_oids = list(base_header.references.values())
+            excluded_oids.update(base_header.references.values())
 
         # Unbundle existing active deltas and incoming in dependency order
         _unbundle_ordered(tmp_repo, [*active_deltas, *incoming])
+        for delta_file in active_deltas:
+            delta_header = read_bundle_header(delta_file)
+            excluded_oids.update(delta_header.references.values())
 
         # Update refs in temporary bare repo
         for ref_name, oid in reconciled_refs.items():
@@ -149,13 +152,27 @@ def minor_compaction(store: BundleStore, client_id: str | None = None) -> Path |
                     "cloud sync may be incomplete"
                 ) from exc
 
+        prereq_args = [f"^{oid}" for oid in sorted(excluded_oids) if oid]
+        ranges = [*prereq_args, *reconciled_refs.keys()]
+
+        # Skip creating an empty delta if incoming commits are already covered
+        count_res = subprocess.run(
+            ["git", "-C", str(tmp_repo), "rev-list", "--count", *ranges],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=_clean_env(),
+        )
+        if int(count_res.stdout.strip()) == 0:
+            if not worm_gc:
+                for inc_path in incoming:
+                    inc_path.unlink(missing_ok=True)
+            return None
+
         ts = int(datetime.now().timestamp())
         delta_name = f"delta-{ts}-{resolved_client}-{uuid4().hex[:8]}.bundle"
         target_path = store.deltas_dir / delta_name
         tmp_target = target_path.with_suffix(f".tmp.{os.getpid()}.{uuid4().hex[:8]}")
-
-        prereq_args = [f"^{oid}" for oid in set(base_oids) if oid]
-        ranges = [*prereq_args, *reconciled_refs.keys()]
 
         try:
             create_bundle(tmp_repo, tmp_target, ranges)
@@ -349,3 +366,34 @@ def gc_store(
                 _reclaim(mf, report.removed_manifests)
 
     return report
+
+
+def auto_compact(
+    store: BundleStore,
+    *,
+    client_id: str | None = None,
+    minor_threshold: int = 10,
+    major_threshold: int = 5,
+    cooldown_seconds: float = 60.0,
+) -> Path | None:
+    """
+    Threshold-driven compaction helper intended for best-effort invocation after push.
+    Applies a cooldown based on recent delta/manifest generation mtimes to avoid
+    multi-peer compaction storms.
+    """
+    if cooldown_seconds > 0:
+        recent_files = [
+            *store.list_bundles("deltas"),
+            *(sorted(store.manifests_dir.glob("*.json")) if store.manifests_dir.exists() else []),
+        ]
+        if recent_files:
+            newest_mtime = max(p.stat().st_mtime for p in recent_files)
+            if (time.time() - newest_mtime) < cooldown_seconds:
+                return None
+
+    result: Path | None = None
+    if len(store.list_active_bundles("incoming")) >= minor_threshold:
+        result = minor_compaction(store, client_id=client_id)
+    if len(store.list_active_bundles("deltas")) >= major_threshold:
+        result = major_compaction(store, client_id=client_id)
+    return result

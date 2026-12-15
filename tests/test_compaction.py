@@ -376,3 +376,124 @@ def test_worm_gc_compaction_lifecycle_and_gc_store(
     )
     assert h_missing.run() == 1
     assert "sync incomplete" in err_f.getvalue()
+
+
+def test_minor_compaction_strictly_incremental_and_empty_delta(tmp_path: Path) -> None:
+    from bundlestore.bundle import read_bundle_header
+
+    repo = _init_repo_with_commits(tmp_path / "repo")
+    store_dir = tmp_path / "store"
+    oid1 = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    RemoteHelper(
+        "origin",
+        str(store_dir),
+        repo_path=repo / ".git",
+        in_stream=io.StringIO("push refs/heads/main:refs/heads/main\n\n"),
+        out_stream=io.StringIO(),
+    ).run()
+    store = BundleStore.load_store(store_dir)
+    delta1 = minor_compaction(store, client_id="peer_a")
+    assert delta1 is not None
+
+    # Push commit 2 -> delta2 must list oid1 as a prerequisite (strictly incremental!)
+    (repo / "file2.txt").write_text("v2\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "Commit 2"], check=True)
+    RemoteHelper(
+        "origin",
+        str(store_dir),
+        repo_path=repo / ".git",
+        in_stream=io.StringIO("push refs/heads/main:refs/heads/main\n\n"),
+        out_stream=io.StringIO(),
+    ).run()
+    delta2 = minor_compaction(store, client_id="peer_a")
+    assert delta2 is not None
+    assert oid1 in read_bundle_header(delta2).prerequisites
+
+    # Duplicate incoming bundle already covered by delta1+delta2 -> empty delta returns None
+    store.write_incoming_bundle("dup.bundle", delta2.read_bytes())
+    assert minor_compaction(store, client_id="peer_a") is None
+    assert store.list_bundles("incoming") == []
+
+    # Same empty-delta check under worm-gc does not unlink incoming/
+    store.upgrade_store(required_writer_features=["worm-gc"])
+    store.write_incoming_bundle("dup-worm.bundle", delta2.read_bytes())
+    assert minor_compaction(store, client_id="peer_a") is None
+    assert len(store.list_bundles("incoming")) == 1
+
+
+def test_auto_compact_thresholds_cooldown_and_nonfatal_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bundlestore.compaction import auto_compact
+
+    repo = _init_repo_with_commits(tmp_path / "repo")
+    store_dir = tmp_path / "store"
+
+    # Push 1 with BUNDLESTORE_AUTO_COMPACT=0 -> stays in incoming/
+    monkeypatch.setenv("BUNDLESTORE_AUTO_COMPACT", "0")
+    RemoteHelper(
+        "origin",
+        str(store_dir),
+        repo_path=repo / ".git",
+        in_stream=io.StringIO("push refs/heads/main:refs/heads/main\n\n"),
+        out_stream=io.StringIO(),
+    ).run()
+    store = BundleStore.load_store(store_dir)
+    assert len(store.list_active_bundles("incoming")) == 1
+
+    # auto_compact with threshold=1 compacts incoming -> delta, then major_threshold=1 -> snapshot
+    res = auto_compact(
+        store, client_id="peer_a", minor_threshold=1, major_threshold=1, cooldown_seconds=0.0
+    )
+    assert res is not None
+    assert res.parent == store.snapshots_dir
+
+    # Cooldown suppresses immediate re-compaction, then allows once elapsed
+    assert (
+        auto_compact(
+            store, client_id="peer_a", minor_threshold=0, major_threshold=0, cooldown_seconds=3600.0
+        )
+        is None
+    )
+    import os
+
+    old_ts = 1000.0
+    for mf in store.manifests_dir.glob("*.json"):
+        os.utime(mf, (old_ts, old_ts))
+    assert (
+        auto_compact(
+            store, client_id="peer_a", minor_threshold=99, major_threshold=99, cooldown_seconds=1.0
+        )
+        is None
+    )
+
+    # Push 2 with auto-compact enabled and CompactionError mocked -> push STILL succeeds (non-fatal)
+    (repo / "file2.txt").write_text("v2\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "Commit 2"], check=True)
+    monkeypatch.setenv("BUNDLESTORE_AUTO_COMPACT", "1")
+    monkeypatch.setenv("BUNDLESTORE_MINOR_THRESHOLD", "1")
+    monkeypatch.setenv("BUNDLESTORE_COMPACT_COOLDOWN", "0")
+
+    out_s = io.StringIO()
+    err_s = io.StringIO()
+    with patch(
+        "bundlestore.compaction.auto_compact", side_effect=CompactionError("transient sync lag")
+    ):
+        RemoteHelper(
+            "origin",
+            str(store_dir),
+            repo_path=repo / ".git",
+            in_stream=io.StringIO("push refs/heads/main:refs/heads/main\n\n"),
+            out_stream=out_s,
+            err_stream=err_s,
+        ).run()
+    assert "ok refs/heads/main\n" in out_s.getvalue()
+    assert "auto-compact skipped" in err_s.getvalue()

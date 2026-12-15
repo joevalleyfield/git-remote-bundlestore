@@ -207,6 +207,7 @@ class RemoteHelper:
         store = self._get_store(create_if_missing=True)
         assert store is not None
 
+        pushed_any = False
         for push_cmd in push_lines:
             match = re.match(r"^push\s+(\+)?([^:]*):(.*)$", push_cmd)
             if not match:
@@ -334,6 +335,7 @@ class RemoteHelper:
                     client_version=__version__,
                 )
                 store.record_journal_entry(entry)
+                pushed_any = True
                 self.out_stream.write(f"ok {dst}\n")
             except Exception as exc:
                 self.out_stream.write(f"error {dst} {exc}\n")
@@ -345,6 +347,21 @@ class RemoteHelper:
                         capture_output=True,
                         check=False,
                     )
+
+        if pushed_any and os.environ.get("BUNDLESTORE_AUTO_COMPACT", "1") != "0":
+            from bundlestore.compaction import CompactionError, auto_compact
+
+            try:
+                auto_compact(
+                    store,
+                    client_id=self.client_id,
+                    minor_threshold=int(os.environ.get("BUNDLESTORE_MINOR_THRESHOLD", "10")),
+                    major_threshold=int(os.environ.get("BUNDLESTORE_MAJOR_THRESHOLD", "5")),
+                    cooldown_seconds=float(os.environ.get("BUNDLESTORE_COMPACT_COOLDOWN", "60")),
+                )
+            except CompactionError as exc:
+                self.err_stream.write(f"bundlestore: auto-compact skipped ({exc})\n")
+                self.err_stream.flush()
 
         self.out_stream.write("\n")
         self.out_stream.flush()

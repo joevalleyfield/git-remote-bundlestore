@@ -44,7 +44,7 @@ Instead of mutating refs and writing loose objects in place, `git-remote-bundles
 2. **Lock-Free Pushes**: Clients push by writing a unique bundle into `incoming/` along with an atomic generation claim. No client ever takes a global repository lock.
 3. **Eventual Consistency & Deterministic Divergence Handling**: Over async cloud storage with no central coordinator, branch tips are **eventually consistent**—two disconnected peers can each temporarily see their own push as `main` until `journal/*.json` syncs. Once synced, journal entries are ordered deterministically by `(timestamp, new_oid, entry_id)` (independent of local `seq` guesses) so every peer converges to the exact same state: the earliest entry updates the main branch tip, and any concurrent branch head appears as `refs/remotes/<remote>/<branch>-diverged-<client>-<hash>`, allowing clean Git-native merges with zero data loss.
 4. **Two-Tier Compaction & Peer-Safe Manifests**:
-   - **Minor Compaction**: Consolidates raw `incoming/` pushes into peer-unique WORM `deltas/delta-<timestamp>-<client>-<uuid>.bundle` files (safe under concurrent peer compaction) and retires processed `incoming/` files.
+   - **Minor Compaction**: Consolidates active `incoming/` pushes into strictly incremental, peer-unique WORM `deltas/delta-<timestamp>-<client>-<uuid>.bundle` files (excluding both `base_snapshot` and prior active delta tips so deltas never duplicate commits).
    - **Major Compaction**: Unpacks snapshots, deltas, and any pending `incoming/` pushes into a consolidated `base-<timestamp>-<hash>.bundle`, records every folded journal entry in `compacted_entry_ids`, writes an immutable WORM manifest generation to `manifests/<seq>-<client>-<id>.json` (plus updates `manifest.json`), and retires superseded bundles. Tracking `compacted_entry_ids` ensures `reconcile_refs()` only skips entries already folded into the active `base_snapshot`, never dropping a delayed peer's push due to a colliding or lower `seq`.
    - **Grace-Period Garbage Collection (`worm-gc`)**: When `worm-gc` is enabled on a v2 store (`bundlestore upgrade --enable worm-gc`), compaction is strictly additive (no immediate `unlink()`), `fetch` and `compact` skip already-compacted bundles via `compacted_entry_ids`/`compacted_bundles` and delta sidecars, and `bundlestore gc --older-than <duration>` safely reclaims superseded snapshots, deltas, incoming bundles, compacted journal entries, and old manifest generations after a sync grace window.
 5. **Capability Negotiation & Two-Phase Store Upgrades**:
@@ -102,6 +102,11 @@ bundlestore upgrade --enable worm-gc /Users/tim/Dropbox/GitStores/myproject.bund
 # Reclaim superseded bundles, journal entries, and manifests older than the grace window
 bundlestore gc --older-than 24h /Users/tim/Dropbox/GitStores/myproject.bundlestore
 ```
+
+### Compaction & Lifecycle Guide
+- **When compaction runs automatically (`auto-compact`)**: After a successful `push`, `git-remote-bundlestore` runs best-effort, non-fatal compaction when active `incoming/` reaches `10` bundles (`BUNDLESTORE_MINOR_THRESHOLD`, running minor compaction) or active `deltas/` reaches `5` bundles (`BUNDLESTORE_MAJOR_THRESHOLD`, running major compaction), subject to a `60s` cooldown (`BUNDLESTORE_COMPACT_COOLDOWN`) to avoid multi-peer storms. Set `BUNDLESTORE_AUTO_COMPACT=0` to disable auto-compaction. If compaction encounters transient sync lag, the push still succeeds and logs a non-fatal notice to `stderr`.
+- **When to run manually**: Run `bundlestore compact --major <store>` anytime you want a fresh single-file snapshot in `snapshots/` (ideal before a new machine clones).
+- **WORM + GC**: On stores upgraded with `bundlestore upgrade --enable worm-gc`, compaction never deletes files immediately; run `bundlestore gc --older-than 24h <store>` (or `--dry-run` first) to reclaim superseded snapshots, deltas, incoming bundles, compacted journal entries, and old manifest generations after your cloud sync grace window.
 
 ---
 
