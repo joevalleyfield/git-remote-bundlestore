@@ -6,19 +6,22 @@
 ## 0. Focus Queue
 
 <!-- WORKBOARD:NOW:START -->
-- _No open tasks._
+- **[`261214-incremental-deltas-and-auto-compact`]** `minor_compaction()` excludes both `base_snapshot` OIDs and existing active `deltas/` tips (`^base_oids ^delta_tips .. reconciled_refs`), producing st...
+- **[`261214-no-software-drop-in-bundle-mode`]** A dedicated `drop/` directory in the store layout accepts raw `.bundle` files created with plain `git bundle create` (no `journal/*.json` required fro...
+- **[`261214-store-capability-negotiation-and-upgrade`]** Clients can read and participate in both `schema_version = 1` stores (legacy-compatible mode) and `schema_version = 2` stores (capability-negotiated m...
+- **[`261214-worm-compaction-and-grace-period-gc`]** Under the `worm-gc` capability (enabled via `bundlestore upgrade` / new v2 stores), compaction is strictly additive: `major_compaction()` writes `snap...
 <!-- WORKBOARD:NOW:END -->
 
 ## 1. Relationship Tree
 
 <!-- WORKBOARD:RELATIONSHIP_ROOTS:START -->
-`260923-storage-schema-journal`
-`260923-compaction-consolidation-engine`
+`261214-store-capability-negotiation-and-upgrade`
+`261214-no-software-drop-in-bundle-mode`
 <!-- WORKBOARD:RELATIONSHIP_ROOTS:END -->
 
 <!-- WORKBOARD:RELATIONSHIP_TREE:START -->
-- Warning: root `260923-storage-schema-journal` not rendered (closed task).
-- Warning: root `260923-compaction-consolidation-engine` not rendered (closed task).
+- `261214-store-capability-negotiation-and-upgrade`: Clients can read and participate in both `schema_version = 1` stores (legacy-compatible mode) and `schema_version = 2` stores (capability-negotiated m... (blocks `261214-worm-compaction-and-grace-period-gc`, `261214-incremental-deltas-and-auto-compact`; related `261214-no-software-drop-in-bundle-mode`, `261204-replace-seq-with-timestamp-hash-ordering`)
+- `261214-no-software-drop-in-bundle-mode`: A dedicated `drop/` directory in the store layout accepts raw `.bundle` files created with plain `git bundle create` (no `journal/*.json` required fro... (related `261214-store-capability-negotiation-and-upgrade`, `261214-worm-compaction-and-grace-period-gc`, `261214-incremental-deltas-and-auto-compact`)
 <!-- WORKBOARD:RELATIONSHIP_TREE:END -->
 
 ## 2. Inbox
